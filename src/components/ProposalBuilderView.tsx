@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -6,16 +6,17 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Eye,
   FileCheck2,
   FilePlus2,
   FileText,
+  Gift,
   Home,
-  Link2,
   Pencil,
   Plus,
-  Printer,
   RotateCcw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -26,20 +27,32 @@ import {
   ProposalPaymentTemplate,
   ProposalStatus,
   ProposalTariffKey,
+  StudioBrandSettings,
 } from '../types';
 import { formatCurrency, formatDate } from '../utils/calculations';
+import { exportProposalPdf } from '../utils/exportProposalPdf';
 import {
   calculateProposalFinancials,
+  calculateRecommendedDiscount,
+  DEFAULT_BONUS_TEXT,
+  DEFAULT_HANDOVER_ITEMS,
+  DEFAULT_OUTSIDE_PROJECT_ITEMS,
+  DEFAULT_WHATS_MORE_ITEMS,
+  getDefaultDeliverablesForTemplate,
+  getDefaultDurationLabel,
   getDefaultStageDays,
   PROPOSAL_TARIFF_LIST,
   PROPOSAL_TARIFFS,
 } from '../utils/proposals';
-import { LogoPulse } from './LogoPulse';
+import { StudioLogo } from './StudioLogo';
+import { getBrandContacts, getDisplayStudioName } from '../utils/rolesAndBrand';
 
 interface ProposalBuilderViewProps {
   proposals: CommercialProposal[];
   selectedProposalId: string | null;
   projects: Project[];
+  brandSettings: StudioBrandSettings;
+  defaultFotLimitPercent?: number;
   onSelectProposal: (id: string) => void;
   onCreateProposal: () => void;
   onDuplicateProposal: (proposal: CommercialProposal) => void;
@@ -62,22 +75,37 @@ function getStatusPillClass(status: ProposalStatus): string {
       return 'border-[#0D9488]/30 bg-[#F0FDFA] text-[#0F766E]';
     case 'Отправлено клиенту':
       return 'border-[#0284C7]/28 bg-[#F0F9FF] text-[#0369A1]';
-    case 'Черновик':
     default:
       return 'border-[#94A3B8]/35 bg-[#F8FAFC] text-[#475569]';
   }
 }
 
-function normalizeUrl(url: string): string {
-  if (!url) return '';
-  if (/^https?:\/\//i.test(url)) return url;
-  return `https://${url}`;
+function hydrateProposalDefaults(p: CommercialProposal): CommercialProposal {
+  return {
+    ...p,
+    durationLabel: (p.durationLabel || '').trim() || getDefaultDurationLabel(p.paymentTemplate),
+    outsideProjectItems:
+      p.outsideProjectItems && p.outsideProjectItems.length > 0
+        ? p.outsideProjectItems
+        : [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
+    whatsMoreItems:
+      p.whatsMoreItems && p.whatsMoreItems.length > 0
+        ? p.whatsMoreItems
+        : [...DEFAULT_WHATS_MORE_ITEMS],
+    bonusText: typeof p.bonusText === 'string' ? p.bonusText : DEFAULT_BONUS_TEXT,
+    handoverItems:
+      p.handoverItems && p.handoverItems.length > 0
+        ? p.handoverItems
+        : [...DEFAULT_HANDOVER_ITEMS],
+  };
 }
 
 export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
   proposals,
   selectedProposalId,
   projects,
+  brandSettings,
+  defaultFotLimitPercent = 45,
   onSelectProposal,
   onCreateProposal,
   onDuplicateProposal,
@@ -89,10 +117,16 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
 }) => {
   const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [statusFilter, setStatusFilter] = useState<'Все' | ProposalStatus>('Все');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+
   const [newDeliverableText, setNewDeliverableText] = useState('');
+  const [newOutsideText, setNewOutsideText] = useState('');
+  const [newWhatsMoreText, setNewWhatsMoreText] = useState('');
+  const [newHandoverText, setNewHandoverText] = useState('');
+
   const convertingLockRef = useRef<string | null>(null);
 
-  const activeProposal = useMemo(() => {
+  const activeProposalFromStore = useMemo(() => {
     if (!proposals.length) return null;
     if (selectedProposalId) {
       const found = proposals.find((p) => p.id === selectedProposalId);
@@ -100,6 +134,64 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
     }
     return proposals[0];
   }, [proposals, selectedProposalId]);
+
+  // Isolated local draft keyed strictly by proposal ID — prevents mobile keyboard
+  // and background Supabase refreshes from ever resetting in-progress form fields.
+  const [draft, setDraft] = useState<CommercialProposal | null>(() =>
+    activeProposalFromStore ? hydrateProposalDefaults(activeProposalFromStore) : null
+  );
+  const loadedProposalIdRef = useRef<string | null>(activeProposalFromStore?.id || null);
+
+  // Sync draft ONLY when switching to a different proposal ID (or when list becomes empty)
+  useEffect(() => {
+    const nextId = activeProposalFromStore?.id || null;
+    if (!nextId) {
+      loadedProposalIdRef.current = null;
+      setDraft(null);
+      return;
+    }
+    if (loadedProposalIdRef.current !== nextId && activeProposalFromStore) {
+      loadedProposalIdRef.current = nextId;
+      setDraft(hydrateProposalDefaults(activeProposalFromStore));
+    }
+  }, [activeProposalFromStore?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Also mirror convertedProjectId when 1-click conversion succeeds without touching other fields
+  useEffect(() => {
+    if (
+      activeProposalFromStore &&
+      draft &&
+      activeProposalFromStore.id === draft.id &&
+      activeProposalFromStore.convertedProjectId !== draft.convertedProjectId
+    ) {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              convertedProjectId: activeProposalFromStore.convertedProjectId,
+              status: activeProposalFromStore.status,
+            }
+          : prev
+      );
+    }
+  }, [
+    activeProposalFromStore?.id,
+    activeProposalFromStore?.convertedProjectId,
+    activeProposalFromStore?.status,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const patchDraft = (patch: Partial<CommercialProposal>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const next: CommercialProposal = {
+        ...prev,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+      onUpdateProposal(next);
+      return next;
+    });
+  };
 
   const filteredProposals = useMemo(() => {
     if (statusFilter === 'Все') return proposals;
@@ -109,131 +201,97 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
   const pipelineStats = useMemo(() => {
     let totalQuoted = 0;
     let approvedCount = 0;
-    let sentCount = 0;
     for (const p of proposals) {
       const f = calculateProposalFinancials(p);
       totalQuoted += f.finalTotal;
       if (p.status === 'Согласовано') approvedCount += 1;
-      if (p.status === 'Отправлено клиенту') sentCount += 1;
     }
-    return { totalQuoted, approvedCount, sentCount };
+    return { totalQuoted, approvedCount };
   }, [proposals]);
 
   const financials = useMemo(
-    () => (activeProposal ? calculateProposalFinancials(activeProposal) : null),
-    [activeProposal]
+    () => (draft ? calculateProposalFinancials(draft) : null),
+    [draft]
+  );
+
+  const discountRec = useMemo(
+    () => (draft ? calculateRecommendedDiscount(draft, defaultFotLimitPercent) : null),
+    [draft, defaultFotLimitPercent]
   );
 
   const linkedProject = useMemo(() => {
-    if (!activeProposal?.convertedProjectId) return null;
-    return projects.find((pr) => pr.id === activeProposal.convertedProjectId) || null;
-  }, [activeProposal, projects]);
+    if (!draft?.convertedProjectId) return null;
+    return projects.find((pr) => pr.id === draft.convertedProjectId) || null;
+  }, [draft, projects]);
 
-  const patchProposal = (patch: Partial<CommercialProposal>) => {
-    if (!activeProposal) return;
-    onUpdateProposal({
-      ...activeProposal,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    });
-  };
+  const isTwoStage = draft?.paymentTemplate === '2-stage-50-50';
+  const selectedTariff = draft
+    ? PROPOSAL_TARIFFS[draft.tariffKey] || PROPOSAL_TARIFFS.full
+    : PROPOSAL_TARIFFS.full;
 
   const handleSelectTariff = (tariffKey: ProposalTariffKey) => {
-    if (!activeProposal) return;
+    if (!draft) return;
     const preset = PROPOSAL_TARIFFS[tariffKey];
-    patchProposal({
+    patchDraft({
       tariffKey,
       ratePerSqm: preset.defaultRatePerSqm,
-      deliverables: [...preset.deliverables],
-      stageWorkingDays: getDefaultStageDays(tariffKey, activeProposal.paymentTemplate),
+      deliverables: getDefaultDeliverablesForTemplate(tariffKey, draft.paymentTemplate),
+      stageWorkingDays: getDefaultStageDays(tariffKey, draft.paymentTemplate),
     });
   };
 
   const handleSelectPaymentTemplate = (template: ProposalPaymentTemplate) => {
-    if (!activeProposal) return;
-    patchProposal({
+    if (!draft) return;
+    patchDraft({
       paymentTemplate: template,
-      stageWorkingDays: getDefaultStageDays(activeProposal.tariffKey, template),
+      durationLabel: getDefaultDurationLabel(template),
+      stageWorkingDays: getDefaultStageDays(draft.tariffKey, template),
+      deliverables: getDefaultDeliverablesForTemplate(draft.tariffKey, template),
+      deductMeasurementAdvance: template === '3-stage-30-50-20' ? draft.deductMeasurementAdvance : false,
     });
   };
 
-  const handleToggleExtra = (optionId: string) => {
-    if (!activeProposal) return;
-    patchProposal({
-      extraOptions: activeProposal.extraOptions.map((opt) =>
-        opt.id === optionId ? { ...opt, enabled: !opt.enabled } : opt
-      ),
-    });
+  const handleApplyRecommendedDiscount = (asMode: 'fixed' | 'percent') => {
+    if (!draft || !discountRec) return;
+    const safeRub = Math.max(0, discountRec.recommendedDiscountRub);
+    const safePct = Math.max(0, discountRec.recommendedDiscountPercent);
+    if (asMode === 'percent') {
+      patchDraft({
+        discountType: 'percent',
+        discountValue: safePct,
+      });
+      onNotify(`Подставлена рекомендуемая скидка ${safePct}%`);
+    } else {
+      patchDraft({
+        discountType: 'fixed',
+        discountValue: safeRub,
+      });
+      onNotify(`Подставлена рекомендуемая скидка ${formatCurrency(safeRub)}`);
+    }
   };
 
-  const handleExtraPriceChange = (optionId: string, rawVal: string) => {
-    if (!activeProposal) return;
-    const nextPrice = Math.max(0, Math.round(Number(rawVal) || 0));
-    patchProposal({
-      extraOptions: activeProposal.extraOptions.map((opt) =>
-        opt.id === optionId ? { ...opt, price: nextPrice } : opt
-      ),
-    });
-  };
-
-  const handleStageDaysChange = (stageIdx: number, rawVal: string) => {
-    if (!activeProposal) return;
-    const nextDays = Math.max(1, Math.round(Number(rawVal) || 1));
-    const current = [...(activeProposal.stageWorkingDays || [])];
-    current[stageIdx] = nextDays;
-    patchProposal({ stageWorkingDays: current });
-  };
-
-  const handleUpdateDeliverable = (index: number, value: string) => {
-    if (!activeProposal) return;
-    const next = [...activeProposal.deliverables];
-    next[index] = value;
-    patchProposal({ deliverables: next });
-  };
-
-  const handleRemoveDeliverable = (index: number) => {
-    if (!activeProposal) return;
-    patchProposal({
-      deliverables: activeProposal.deliverables.filter((_, i) => i !== index),
-    });
-  };
-
-  const handleAddDeliverable = () => {
-    if (!activeProposal) return;
-    const text = newDeliverableText.trim();
-    if (!text) return;
-    patchProposal({
-      deliverables: [...activeProposal.deliverables, text],
-    });
-    setNewDeliverableText('');
-  };
-
-  const handlePrintPdf = () => {
-    if (!activeProposal || !financials) return;
+  const handleDownloadPdf = async () => {
+    if (!draft || !financials) return;
     if (!financials.isAreaValid) {
-      onNotify('Укажите площадь объекта больше 0 м² перед печатью КП', 'error');
+      onNotify('Укажите площадь объекта больше 0 м² перед скачиванием PDF', 'error');
       return;
     }
-
-    const prevTitle = document.title;
-    const safeObj = (activeProposal.objectName || 'Коммерческое_предложение')
-      .replace(/[^\p{L}\p{N}\s_-]/gu, '')
-      .trim()
-      .replace(/\s+/g, '_');
-    document.title = `${activeProposal.number}_${safeObj}_Студия_Пульс`;
-
-    const restoreTitle = () => {
-      document.title = prevTitle;
-      window.removeEventListener('afterprint', restoreTitle);
-    };
-    window.addEventListener('afterprint', restoreTitle);
-
-    window.print();
-    window.setTimeout(restoreTitle, 1500);
+    setIsExportingPdf(true);
+    try {
+      await exportProposalPdf(draft, brandSettings);
+      onNotify(`PDF сформирован и скачан (${draft.number})`);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? `Ошибка экспорта PDF: ${err.message}` : 'Не удалось создать PDF',
+        'error'
+      );
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   const handleConvertClick = () => {
-    if (!activeProposal || !financials) return;
+    if (!draft || !financials) return;
     if (linkedProject) {
       onOpenProject(linkedProject.id);
       return;
@@ -242,68 +300,94 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
       onNotify('Укажите корректную площадь объекта (больше 0 м²)', 'error');
       return;
     }
-    if (convertingLockRef.current === activeProposal.id) {
-      return;
-    }
-    convertingLockRef.current = activeProposal.id;
-    onConvertToProject(activeProposal);
+    if (convertingLockRef.current === draft.id) return;
+    convertingLockRef.current = draft.id;
+    onConvertToProject(draft);
     window.setTimeout(() => {
-      if (convertingLockRef.current === activeProposal.id) {
+      if (convertingLockRef.current === draft.id) {
         convertingLockRef.current = null;
       }
     }, 1200);
   };
 
-  const selectedTariff = activeProposal
-    ? PROPOSAL_TARIFFS[activeProposal.tariffKey] || PROPOSAL_TARIFFS.full
-    : PROPOSAL_TARIFFS.full;
+  const updateStringList = (
+    field: 'deliverables' | 'outsideProjectItems' | 'whatsMoreItems' | 'handoverItems',
+    idx: number,
+    val: string
+  ) => {
+    if (!draft) return;
+    const list = [...(draft[field] || [])];
+    list[idx] = val;
+    patchDraft({ [field]: list });
+  };
 
-  const enabledExtras = activeProposal
-    ? activeProposal.extraOptions.filter((o) => o.enabled)
-    : [];
+  const removeFromStringList = (
+    field: 'deliverables' | 'outsideProjectItems' | 'whatsMoreItems' | 'handoverItems',
+    idx: number
+  ) => {
+    if (!draft) return;
+    patchDraft({ [field]: (draft[field] || []).filter((_, i) => i !== idx) });
+  };
+
+  const appendToStringList = (
+    field: 'deliverables' | 'outsideProjectItems' | 'whatsMoreItems' | 'handoverItems',
+    raw: string,
+    clearFn: () => void
+  ) => {
+    if (!draft) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    patchDraft({ [field]: [...(draft[field] || []), trimmed] });
+    clearFn();
+  };
+
+  const enabledExtras = draft ? draft.extraOptions.filter((o) => o.enabled) : [];
+  const handoverItems =
+    draft?.handoverItems && draft.handoverItems.length > 0
+      ? draft.handoverItems
+      : DEFAULT_HANDOVER_ITEMS;
+  const outsideItems =
+    draft?.outsideProjectItems && draft.outsideProjectItems.length > 0
+      ? draft.outsideProjectItems
+      : DEFAULT_OUTSIDE_PROJECT_ITEMS;
+  const whatsMoreItems =
+    draft?.whatsMoreItems && draft.whatsMoreItems.length > 0
+      ? draft.whatsMoreItems
+      : DEFAULT_WHATS_MORE_ITEMS;
 
   return (
-    <div className="space-y-6">
-      {/* Top Hero & Summary Bar (Hidden in Print) */}
-      <div className="no-print flex flex-col justify-between gap-4 md:flex-row md:items-end">
+    <div className="space-y-5">
+      {/* Top Hero */}
+      <div className="no-print flex flex-col justify-between gap-3 md:flex-row md:items-end">
         <div>
           <div className="text-xs font-medium text-[#547585]">
-            Коммерческие предложения · {proposals.length}{' '}
-            {proposals.length === 1 ? 'документ' : 'документов'} · Согласовано:{' '}
-            <span className="font-mono font-semibold tabular-nums text-[#0D9488]">
-              {pipelineStats.approvedCount}
-            </span>{' '}
-            · Портфель КП:{' '}
-            <span className="font-mono font-semibold tabular-nums text-[#0F2936]">
+            Коммерческие предложения · {proposals.length} док. · Согласовано:{' '}
+            <strong className="font-mono text-[#0D9488]">{pipelineStats.approvedCount}</strong> ·
+            Портфель:{' '}
+            <strong className="font-mono text-[#0F2936]">
               {formatCurrency(pipelineStats.totalQuoted)}
-            </span>
+            </strong>
           </div>
-          <h1 className="mt-1.5 text-3xl font-semibold tracking-tight text-[#0F2936] sm:text-[34px]">
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#0F2936] sm:text-3xl">
             Конструктор КП
           </h1>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onCreateProposal}
-            className="btn-pulse flex min-h-[40px] items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-          >
-            <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-            Создать КП
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onCreateProposal}
+          className="btn-pulse flex min-h-[40px] items-center gap-1.5 self-start rounded-full px-4 py-2 text-xs font-semibold md:self-auto whitespace-nowrap shrink-0"
+        >
+          <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+          Создать КП
+        </button>
       </div>
 
-      {/* Saved Proposals History Strip (Hidden in Print) */}
-      <section className="no-print bento-card p-4 sm:p-5" aria-label="История коммерческих предложений">
-        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+      {/* Proposals History Strip */}
+      <section className="no-print bento-card p-4" aria-label="История коммерческих предложений">
+        <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
           <div className="flex items-center gap-2 text-sm font-semibold text-[#0F2936]">
-            <FileText className="h-4 w-4 text-[#0D9488]" strokeWidth={1.7} />
-            <span>История КП</span>
-            <span className="font-mono text-xs font-medium tabular-nums text-[#547585]">
-              ({filteredProposals.length})
-            </span>
+            <FileText className="h-4 w-4 text-[#0D9488]" />
+            <span>История КП ({filteredProposals.length})</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1">
@@ -312,7 +396,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                 key={st}
                 type="button"
                 onClick={() => setStatusFilter(st)}
-                className={`rounded-full px-3 py-1 text-[11px] transition-all whitespace-nowrap ${
+                className={`rounded-full px-2.5 py-1 text-[11px] transition-all whitespace-nowrap ${
                   statusFilter === st
                     ? 'btn-pulse font-semibold'
                     : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
@@ -325,110 +409,83 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
         </div>
 
         {filteredProposals.length === 0 ? (
-          <div className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#B5DFE8] bg-[#F4FBFD]/80 px-6 py-8 text-center">
-            <p className="text-sm font-medium text-[#0F2936]">
-              {proposals.length === 0
-                ? 'У вас пока нет созданных коммерческих предложений'
-                : 'Нет КП с выбранным статусом'}
-            </p>
-            <p className="mt-1 text-xs text-[#547585]">
-              Создайте новое КП, настройте тариф и распечатайте брендированный PDF-документ формата А4.
-            </p>
+          <div className="mt-3 flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#B5DFE8] bg-[#F4FBFD]/80 px-5 py-7 text-center">
+            <p className="text-sm font-medium text-[#0F2936]">Нет коммерческих предложений</p>
             <button
               type="button"
               onClick={onCreateProposal}
-              className="btn-pulse mt-4 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+              className="btn-pulse mt-3 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
             >
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <Plus className="h-3.5 w-3.5" />
               Создать первое КП
             </button>
           </div>
         ) : (
-          <div className="mt-3.5 flex gap-3 overflow-x-auto pb-1.5">
+          <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
             {filteredProposals.map((item) => {
               const itemFin = calculateProposalFinancials(item);
-              const isSelected = activeProposal?.id === item.id;
+              const isSelected = draft?.id === item.id;
               return (
-                <div
+                <button
                   key={item.id}
+                  type="button"
                   onClick={() => onSelectProposal(item.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectProposal(item.id);
-                    }
-                  }}
-                  className={`group flex min-w-[240px] max-w-[280px] shrink-0 cursor-pointer flex-col justify-between rounded-2xl border p-3.5 text-left transition-all ${
+                  className={`flex min-w-[215px] max-w-[250px] shrink-0 flex-col justify-between rounded-2xl border p-3 text-left transition-all ${
                     isSelected
-                      ? 'border-[#0D9488]/45 bg-gradient-to-br from-[#F0FDFA] via-[#F2FAFC] to-[#E0F2FE]/80 shadow-[0_8px_22px_-10px_rgba(13,148,136,0.28)]'
-                      : 'border-[#0EA5E9]/14 bg-white/85 hover:border-[#0EA5E9]/35 hover:bg-white'
+                      ? 'border-[#0D9488]/45 bg-gradient-to-br from-[#F0FDFA] to-[#E0F2FE]/80'
+                      : 'border-[#0EA5E9]/14 bg-white/85 hover:border-[#0EA5E9]/35'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex w-full items-center justify-between gap-2">
                     <span className="font-mono text-[11px] font-semibold text-[#0284C7]">
                       {item.number}
                     </span>
                     <span
-                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${getStatusPillClass(
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getStatusPillClass(
                         item.status
                       )}`}
                     >
                       {item.status}
                     </span>
                   </div>
-
-                  <div className="mt-2">
-                    <div className="truncate text-sm font-semibold text-[#0F2936]">
-                      {item.objectName.trim() || 'Новый объект'}
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-[#547585]">
-                      {[item.clientName.trim() || 'Без заказчика', item.city.trim()]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </div>
+                  <div className="mt-1.5 w-full truncate text-xs font-semibold text-[#0F2936]">
+                    {item.objectName.trim() || 'Новый объект'}
                   </div>
-
-                  <div className="mt-3 flex items-center justify-between border-t border-[#0EA5E9]/12 pt-2.5 text-xs">
-                    <span className="font-mono font-bold tabular-nums text-[#0F2936]">
+                  <div className="mt-2 flex w-full items-center justify-between border-t border-[#0EA5E9]/10 pt-2 font-mono text-[11px] tabular-nums">
+                    <span className="font-bold text-[#0F2936]">
                       {formatCurrency(itemFin.finalTotal)}
                     </span>
-                    <span className="font-mono text-[11px] tabular-nums text-[#547585]">
-                      {item.areaSqm} м² · {formatDate(item.createdAt)}
+                    <span className="text-[#547585]">
+                      {item.paymentTemplate === '2-stage-50-50' ? '50/50' : '30/50/20'}
                     </span>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
         )}
       </section>
 
-      {activeProposal && financials && (
+      {draft && financials && discountRec && (
         <>
-          {/* Active Proposal Command Bar (Hidden in Print) */}
+          {/* Command Bar */}
           <div className="no-print bento-card flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-[#547585]">Статус КП:</span>
-              <div
-                className="flex flex-wrap items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1"
-                role="group"
-                aria-label="Статус коммерческого предложения"
-              >
+              <span className="text-xs font-medium text-[#547585]">Статус:</span>
+              <div className="flex flex-wrap items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1">
                 {PROPOSAL_STATUSES.map((st) => (
                   <button
                     key={st}
                     type="button"
-                    onClick={() => patchProposal({ status: st })}
+                    onClick={() => patchDraft({ status: st })}
                     className={`rounded-full px-3 py-1 text-xs transition-all whitespace-nowrap ${
-                      activeProposal.status === st
+                      draft.status === st
                         ? st === 'Согласовано'
-                          ? 'bg-[#0D9488] font-semibold text-white shadow-xs'
+                          ? 'bg-[#0D9488] font-semibold text-white'
                           : st === 'Отправлено клиенту'
-                          ? 'bg-[#0284C7] font-semibold text-white shadow-xs'
-                          : 'bg-[#334155] font-semibold text-white shadow-xs'
-                        : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
+                          ? 'bg-[#0284C7] font-semibold text-white'
+                          : 'bg-[#334155] font-semibold text-white'
+                        : 'font-medium text-[#4C6D7C] hover:bg-white'
                     }`}
                   >
                     {st}
@@ -440,42 +497,39 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => onDuplicateProposal(activeProposal)}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0EA5E9]/20 bg-white px-3.5 text-xs font-medium text-[#0F2936] transition-colors hover:border-[#0D9488]/45 hover:bg-[#F0FDFA] hover:text-[#0D9488] whitespace-nowrap"
-                title="Создать копию этого КП"
+                onClick={() => onDuplicateProposal(draft)}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0EA5E9]/20 bg-white px-3.5 text-xs font-medium text-[#0F2936] hover:border-[#0D9488]"
               >
-                <Copy className="h-3.5 w-3.5" strokeWidth={1.6} />
-                Дублировать
+                <Copy className="h-3.5 w-3.5" />
+                Копия
               </button>
-
               <button
                 type="button"
-                onClick={() => onDeleteProposal(activeProposal)}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-rose-200/80 bg-white px-3.5 text-xs font-medium text-[#E11D48] transition-colors hover:border-[#E11D48] hover:bg-[#FFF1F2] whitespace-nowrap"
-                title="Удалить это КП"
+                onClick={() => onDeleteProposal(draft)}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-rose-200 bg-white px-3.5 text-xs font-medium text-[#E11D48] hover:bg-[#FFF1F2]"
               >
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+                <Trash2 className="h-3.5 w-3.5" />
                 Удалить
               </button>
-
               <button
                 type="button"
-                onClick={handlePrintPdf}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0284C7]/28 bg-[#F0F9FF] px-4 text-xs font-semibold text-[#0369A1] transition-colors hover:bg-[#0284C7] hover:text-white whitespace-nowrap"
+                disabled={isExportingPdf}
+                onClick={handleDownloadPdf}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0284C7]/30 bg-[#F0F9FF] px-4 text-xs font-semibold text-[#0369A1] transition-colors hover:bg-[#0284C7] hover:text-white disabled:opacity-60"
               >
-                <Printer className="h-3.5 w-3.5" strokeWidth={1.7} />
-                Скачать / Распечатать PDF
+                <Download className="h-3.5 w-3.5" />
+                {isExportingPdf ? 'Готовим PDF...' : 'Скачать .PDF'}
               </button>
 
               {linkedProject ? (
                 <button
                   type="button"
                   onClick={() => onOpenProject(linkedProject.id)}
-                  className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0D9488]/35 bg-[#F0FDFA] px-4 text-xs font-semibold text-[#0F766E] transition-colors hover:bg-[#0D9488] hover:text-white whitespace-nowrap"
+                  className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0D9488]/35 bg-[#F0FDFA] px-4 text-xs font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <CheckCircle2 className="h-3.5 w-3.5" />
                   Объект в студии
-                  <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <ArrowUpRight className="h-3.5 w-3.5" />
                 </button>
               ) : (
                 <button
@@ -483,110 +537,197 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   onClick={handleConvertClick}
                   className="btn-pulse flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
                 >
-                  <FileCheck2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-                  Согласовано → Создать объект в студии
+                  <FileCheck2 className="h-3.5 w-3.5" />
+                  Согласовано → В проект
                 </button>
               )}
             </div>
           </div>
 
-          {/* Mobile Pane Switcher (360px - 1023px, Hidden in Print) */}
-          <div className="no-print grid grid-cols-2 gap-1.5 rounded-full border border-[#0EA5E9]/18 bg-white/85 p-1.5 shadow-xs lg:hidden">
+          {/* Mobile Switcher: Editor vs Preview */}
+          <div className="no-print grid grid-cols-2 gap-1.5 rounded-full border border-[#0EA5E9]/18 bg-white/90 p-1 lg:hidden">
             <button
               type="button"
               onClick={() => setMobilePane('editor')}
-              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs transition-all ${
-                mobilePane === 'editor'
-                  ? 'btn-pulse font-semibold'
-                  : 'font-medium text-[#4C6D7C] hover:text-[#0F2936]'
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs ${
+                mobilePane === 'editor' ? 'btn-pulse font-semibold' : 'font-medium text-[#4C6D7C]'
               }`}
             >
-              <Pencil className="h-3.5 w-3.5" strokeWidth={1.7} />
+              <Pencil className="h-3.5 w-3.5" />
               Редактор КП
             </button>
             <button
               type="button"
               onClick={() => setMobilePane('preview')}
-              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs transition-all ${
-                mobilePane === 'preview'
-                  ? 'btn-pulse font-semibold'
-                  : 'font-medium text-[#4C6D7C] hover:text-[#0F2936]'
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs ${
+                mobilePane === 'preview' ? 'btn-pulse font-semibold' : 'font-medium text-[#4C6D7C]'
               }`}
             >
-              <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
-              Предпросмотр листа
+              <Eye className="h-3.5 w-3.5" />
+              Предпросмотр А4
             </button>
           </div>
 
-          {/* Two-Column Workspace: Left Form + Right Live A4 Sheet */}
+          {/* Two-Column Workspace */}
           <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-            {/* LEFT COLUMN: Structured Proposal Form (Hidden in Print) */}
+            {/* LEFT: EDITOR */}
             <div
               className={`no-print space-y-5 lg:col-span-5 ${
                 mobilePane === 'editor' ? 'block' : 'hidden lg:block'
               }`}
             >
-              {/* BLOCK A: Client & Object */}
-              <section className="bento-card p-5 sm:p-6">
-                <div className="flex items-center justify-between gap-2 border-b border-[#0EA5E9]/12 pb-3.5">
+              {/* TEMPLATE SWITCHER: 3-STAGE vs 2-STAGE */}
+              <section className="bento-card p-5">
+                <div className="text-[11px] font-semibold text-[#0D9488]">Шаблон КП</div>
+                <h2 className="text-base font-semibold text-[#0F2936]">
+                  Этапность оплаты и структура PDF
+                </h2>
+
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaymentTemplate('3-stage-30-50-20')}
+                    className={`rounded-2xl border p-3 text-left transition-all ${
+                      !isTwoStage
+                        ? 'border-[#0D9488] bg-[#F0FDFA] shadow-xs'
+                        : 'border-[#0EA5E9]/16 bg-white hover:border-[#0EA5E9]/40'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[#0F2936]">3 этапа · 30 / 50 / 20</div>
+                    <div className="mt-1 text-[10px] leading-snug text-[#547585]">
+                      30–50 дней · аванс 10 000 ₽ · «Вне проекта» · «В проектную часть войдёт»
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaymentTemplate('2-stage-50-50')}
+                    className={`rounded-2xl border p-3 text-left transition-all ${
+                      isTwoStage
+                        ? 'border-[#0D9488] bg-[#F0FDFA] shadow-xs'
+                        : 'border-[#0EA5E9]/16 bg-white hover:border-[#0EA5E9]/40'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[#0F2936]">2 этапа · 50 / 50</div>
+                    <div className="mt-1 text-[10px] leading-snug text-[#547585]">
+                      30 дней · «Что ещё» · «В проект войдёт» · «БОНУС»
+                    </div>
+                  </button>
+                </div>
+
+                {/* Duration Label & Measurement Advance (3-stage) */}
+                <div className="mt-3.5 space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                      Срок разработки проекта (в шапке КП)
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.durationLabel || ''}
+                      onChange={(e) => patchDraft({ durationLabel: e.target.value })}
+                      placeholder={isTwoStage ? '30 рабочих дней' : '30–50 рабочих дней'}
+                      className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs font-medium text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                    />
+                  </div>
+
+                  {!isTwoStage && (
+                    <div className="rounded-2xl border border-[#0D9488]/25 bg-[#F0FDFA]/80 p-3">
+                      <label className="flex cursor-pointer items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={draft.deductMeasurementAdvance}
+                          onChange={(e) =>
+                            patchDraft({ deductMeasurementAdvance: e.target.checked })
+                          }
+                          className="mt-0.5 h-4 w-4 accent-[#0D9488]"
+                        />
+                        <span className="text-xs font-semibold text-[#0F2936]">
+                          Учесть аванс 10 000 ₽ за выезд/замеры (вычесть из 1-го этапа)
+                        </span>
+                      </label>
+                      {draft.deductMeasurementAdvance && (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 pl-6">
+                          <span className="text-[11px] text-[#4C6D7C]">Сумма аванса:</span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              step={1000}
+                              value={draft.measurementAdvanceAmount}
+                              onChange={(e) =>
+                                patchDraft({
+                                  measurementAdvanceAmount: Math.max(
+                                    0,
+                                    Math.round(Number(e.target.value) || 0)
+                                  ),
+                                })
+                              }
+                              className="h-8 w-24 rounded-lg border border-[#0D9488]/30 bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                            />
+                            <span className="text-xs text-[#4C6D7C]">₽</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* BLOCK A: CLIENT & OBJECT */}
+              <section className="bento-card p-5">
+                <div className="flex items-center justify-between gap-2 border-b border-[#0EA5E9]/12 pb-3">
                   <div>
                     <div className="text-[11px] font-semibold text-[#0D9488]">Блок А</div>
                     <h2 className="text-base font-semibold text-[#0F2936]">Клиент и объект</h2>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={activeProposal.number}
-                      onChange={(e) => patchProposal({ number: e.target.value })}
-                      aria-label="Номер КП"
-                      className="h-8 w-28 rounded-full border border-[#0EA5E9]/22 bg-[#F4FAFC] px-3 text-center font-mono text-xs font-semibold text-[#0F2936] focus:border-[#0284C7] focus:bg-white focus:outline-none"
-                    />
-                  </div>
+                  <input
+                    type="text"
+                    value={draft.number}
+                    onChange={(e) => patchDraft({ number: e.target.value })}
+                    aria-label="Номер КП"
+                    className="h-8 w-28 rounded-full border border-[#0EA5E9]/22 bg-[#F4FAFC] px-3 text-center font-mono text-xs font-semibold text-[#0F2936]"
+                  />
                 </div>
 
-                <div className="mt-4 space-y-4">
-                  {/* Object Type Segmented Control */}
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[#4C6D7C]">
-                      Тип объекта
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1">
-                      {(
-                        [
-                          { value: 'Жилой интерьер', icon: Home },
-                          { value: 'Коммерческое помещение / Офис', icon: Building2 },
-                        ] as Array<{ value: ProposalObjectType; icon: typeof Home }>
-                      ).map(({ value, icon: Icon }) => (
-                        <button
-                          key={value}
-                          type="button"
-                          onClick={() => patchProposal({ objectType: value })}
-                          className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-center text-[11px] leading-tight transition-all ${
-                            activeProposal.objectType === value
-                              ? 'btn-pulse font-semibold'
-                              : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
-                          <span className="truncate">
-                            {value === 'Жилой интерьер' ? 'Жилой интерьер' : 'Коммерция / Офис'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
+                <div className="mt-3.5 space-y-3.5">
+                  <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1">
+                    {(
+                      [
+                        { value: 'Жилой интерьер', label: 'Жилой интерьер', icon: Home },
+                        {
+                          value: 'Коммерческое помещение / Офис',
+                          label: 'Коммерция / Офис',
+                          icon: Building2,
+                        },
+                      ] as Array<{ value: ProposalObjectType; label: string; icon: typeof Home }>
+                    ).map(({ value, label, icon: Icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => patchDraft({ objectType: value })}
+                        className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2 text-[11px] ${
+                          draft.objectType === value
+                            ? 'btn-pulse font-semibold'
+                            : 'font-medium text-[#4C6D7C]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    ))}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
                         Имя заказчика
                       </label>
                       <input
                         type="text"
-                        value={activeProposal.clientName}
-                        onChange={(e) => patchProposal({ clientName: e.target.value })}
-                        placeholder="Например: Анна Соколова"
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 text-sm text-[#0F2936] placeholder:text-[#8BA5B2] focus:border-[#0284C7] focus:outline-none"
+                        value={draft.clientName}
+                        onChange={(e) => patchDraft({ clientName: e.target.value })}
+                        placeholder="Анна Соколова"
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
                     <div>
@@ -595,129 +736,100 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                       </label>
                       <input
                         type="text"
-                        value={activeProposal.clientContact}
-                        onChange={(e) => patchProposal({ clientContact: e.target.value })}
-                        placeholder="+7 (978) 000-00-00 · Telegram"
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 text-sm text-[#0F2936] placeholder:text-[#8BA5B2] focus:border-[#0284C7] focus:outline-none"
+                        value={draft.clientContact}
+                        onChange={(e) => patchDraft({ clientContact: e.target.value })}
+                        placeholder="+7 (978) 000-00-00"
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Город
-                      </label>
+                      <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">Город</label>
                       <input
                         type="text"
-                        value={activeProposal.city}
-                        onChange={(e) => patchProposal({ city: e.target.value })}
+                        value={draft.city}
+                        onChange={(e) => patchDraft({ city: e.target.value })}
                         placeholder="Симферополь"
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 text-sm text-[#0F2936] placeholder:text-[#8BA5B2] focus:border-[#0284C7] focus:outline-none"
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Название ЖК / объекта
+                        Название объекта / ЖК
                       </label>
                       <input
                         type="text"
-                        value={activeProposal.objectName}
-                        onChange={(e) => patchProposal({ objectName: e.target.value })}
-                        placeholder="ЖК Аура, 3-комн. квартира"
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 text-sm text-[#0F2936] placeholder:text-[#8BA5B2] focus:border-[#0284C7] focus:outline-none"
+                        value={draft.objectName}
+                        onChange={(e) => patchDraft({ objectName: e.target.value })}
+                        placeholder="ЖК Аура, 3-комн."
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Площадь по обмеру, м²
+                        Площадь, м²
                       </label>
                       <input
                         type="number"
                         min={1}
                         step="0.5"
-                        value={activeProposal.areaSqm === 0 ? '' : activeProposal.areaSqm}
+                        value={draft.areaSqm === 0 ? '' : draft.areaSqm}
                         onChange={(e) => {
                           const raw = e.target.value;
-                          if (raw === '') {
-                            patchProposal({ areaSqm: 0 });
-                            return;
-                          }
                           const parsed = Number(raw);
-                          patchProposal({
-                            areaSqm: Number.isFinite(parsed) ? Math.max(0, parsed) : 0,
+                          patchDraft({
+                            areaSqm:
+                              raw === '' ? 0 : Number.isFinite(parsed) ? Math.max(0, parsed) : 0,
                           });
                         }}
-                        placeholder="86"
-                        className={`h-10 w-full rounded-xl border bg-white px-3.5 font-mono text-sm font-semibold tabular-nums text-[#0F2936] focus:outline-none ${
-                          financials.isAreaValid
-                            ? 'border-[#0EA5E9]/22 focus:border-[#0284C7]'
-                            : 'border-[#E11D48] bg-[#FFF1F2]/60 focus:border-[#E11D48]'
+                        className={`h-9 w-full rounded-xl border bg-white px-3 font-mono text-xs font-semibold tabular-nums ${
+                          financials.isAreaValid ? 'border-[#0EA5E9]/22' : 'border-[#E11D48]'
                         }`}
                       />
                       {!financials.isAreaValid && (
-                        <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-[#E11D48]">
-                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <p className="mt-1 flex items-center gap-1 text-[10px] font-medium text-[#E11D48]">
+                          <AlertCircle className="h-3 w-3" />
                           Укажите площадь больше 0 м²
                         </p>
                       )}
                     </div>
-
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
                         Дата КП
                       </label>
                       <input
                         type="date"
-                        value={activeProposal.createdAt}
-                        onChange={(e) => patchProposal({ createdAt: e.target.value })}
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 font-mono text-sm text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                        value={draft.createdAt}
+                        onChange={(e) => patchDraft({ createdAt: e.target.value })}
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs text-[#0F2936]"
                       />
                     </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[#4C6D7C]">
-                      <Link2 className="h-3.5 w-3.5 text-[#0D9488]" />
-                      Ссылка на обмерный план / ТЗ
-                    </label>
-                    <input
-                      type="url"
-                      value={activeProposal.measurementLink}
-                      onChange={(e) => patchProposal({ measurementLink: e.target.value })}
-                      placeholder="https://disk.yandex.ru/... или Google Drive"
-                      className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 text-sm text-[#0F2936] placeholder:text-[#8BA5B2] focus:border-[#0284C7] focus:outline-none"
-                    />
                   </div>
                 </div>
               </section>
 
-              {/* BLOCK B: Tariff & Scope */}
-              <section className="bento-card p-5 sm:p-6">
-                <div className="border-b border-[#0EA5E9]/12 pb-3.5">
+              {/* BLOCK B: TARIFF, DISCOUNT & RECOMMENDED DISCOUNT (45% FOT CAP) */}
+              <section className="bento-card p-5">
+                <div className="border-b border-[#0EA5E9]/12 pb-3">
                   <div className="text-[11px] font-semibold text-[#0D9488]">Блок Б</div>
                   <h2 className="text-base font-semibold text-[#0F2936]">
-                    Тариф, состав работ и опции
+                    Тариф, расчёт скидки и опции
                   </h2>
                 </div>
 
-                <div className="mt-4 space-y-4">
-                  {/* Tariff Preset Cards */}
-                  <div className="space-y-2.5">
+                <div className="mt-3.5 space-y-4">
+                  {/* Tariff Presets */}
+                  <div className="space-y-2">
                     {PROPOSAL_TARIFF_LIST.map((preset) => {
-                      const isActive = activeProposal.tariffKey === preset.key;
+                      const isActive = draft.tariffKey === preset.key;
                       return (
                         <button
                           key={preset.key}
                           type="button"
                           onClick={() => handleSelectTariff(preset.key)}
-                          className={`flex w-full items-start justify-between gap-3 rounded-2xl border p-3.5 text-left transition-all ${
+                          className={`flex w-full items-start justify-between gap-2 rounded-2xl border p-3 text-left transition-all ${
                             isActive
-                              ? 'border-[#0D9488]/45 bg-gradient-to-r from-[#F0FDFA] to-[#F0F9FF] shadow-[0_6px_18px_-10px_rgba(13,148,136,0.28)]'
-                              : 'border-[#0EA5E9]/16 bg-white/80 hover:border-[#0EA5E9]/38 hover:bg-white'
+                              ? 'border-[#0D9488]/45 bg-[#F0FDFA]'
+                              : 'border-[#0EA5E9]/16 bg-white hover:border-[#0EA5E9]/38'
                           }`}
                         >
                           <div className="min-w-0">
@@ -726,16 +838,16 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                                 className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
                                   isActive
                                     ? 'border-[#0D9488] bg-[#0D9488] text-white'
-                                    : 'border-[#94B8C6] bg-white'
+                                    : 'border-[#94B8C6]'
                                 }`}
                               >
                                 {isActive && <Check className="h-2.5 w-2.5" strokeWidth={2.5} />}
                               </span>
-                              <span className="text-sm font-semibold text-[#0F2936]">
+                              <span className="text-xs font-semibold text-[#0F2936]">
                                 {preset.title}
                               </span>
                             </div>
-                            <p className="mt-1 pl-6 text-[11px] leading-relaxed text-[#547585]">
+                            <p className="mt-0.5 pl-6 text-[10px] text-[#547585]">
                               {preset.subtitle}
                             </p>
                           </div>
@@ -747,23 +859,21 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                     })}
                   </div>
 
-                  {/* Custom Rate & Discount */}
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  {/* Rate & Manual Discount */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <div className="mb-1 flex items-center justify-between">
-                        <label className="text-xs font-medium text-[#4C6D7C]">
-                          Ставка, ₽/м²
-                        </label>
-                        {activeProposal.ratePerSqm !== selectedTariff.defaultRatePerSqm && (
+                        <label className="text-xs font-medium text-[#4C6D7C]">Ставка, ₽/м²</label>
+                        {draft.ratePerSqm !== selectedTariff.defaultRatePerSqm && (
                           <button
                             type="button"
                             onClick={() =>
-                              patchProposal({ ratePerSqm: selectedTariff.defaultRatePerSqm })
+                              patchDraft({ ratePerSqm: selectedTariff.defaultRatePerSqm })
                             }
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#0284C7] hover:underline"
+                            className="inline-flex items-center gap-0.5 text-[10px] text-[#0284C7] hover:underline"
                           >
                             <RotateCcw className="h-2.5 w-2.5" />
-                            Сброс ({selectedTariff.defaultRatePerSqm})
+                            {selectedTariff.defaultRatePerSqm}
                           </button>
                         )}
                       </div>
@@ -771,27 +881,27 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                         type="number"
                         min={0}
                         step={100}
-                        value={activeProposal.ratePerSqm}
+                        value={draft.ratePerSqm}
                         onChange={(e) =>
-                          patchProposal({
+                          patchDraft({
                             ratePerSqm: Math.max(0, Math.round(Number(e.target.value) || 0)),
                           })
                         }
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 font-mono text-sm font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
                       />
                     </div>
 
                     <div>
                       <div className="mb-1 flex items-center justify-between">
-                        <label className="text-xs font-medium text-[#4C6D7C]">Скидка</label>
+                        <label className="text-xs font-medium text-[#4C6D7C]">Скидка клиенту</label>
                         <div className="inline-flex rounded-full border border-[#0EA5E9]/18 bg-[#F2FAFC] p-0.5 text-[10px]">
                           {(['percent', 'fixed'] as ProposalDiscountType[]).map((dt) => (
                             <button
                               key={dt}
                               type="button"
-                              onClick={() => patchProposal({ discountType: dt })}
-                              className={`rounded-full px-2 py-0.5 font-semibold transition-colors ${
-                                activeProposal.discountType === dt
+                              onClick={() => patchDraft({ discountType: dt })}
+                              className={`rounded-full px-2 py-0.5 font-semibold ${
+                                draft.discountType === dt
                                   ? 'bg-[#0D9488] text-white'
                                   : 'text-[#4C6D7C]'
                               }`}
@@ -804,56 +914,265 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                       <input
                         type="number"
                         min={0}
-                        max={activeProposal.discountType === 'percent' ? 100 : undefined}
-                        step={activeProposal.discountType === 'percent' ? 1 : 5000}
-                        value={activeProposal.discountValue}
+                        max={draft.discountType === 'percent' ? 100 : undefined}
+                        step={draft.discountType === 'percent' ? 1 : 1000}
+                        value={draft.discountValue}
                         onChange={(e) => {
                           const v = Math.max(0, Number(e.target.value) || 0);
-                          patchProposal({
+                          patchDraft({
                             discountValue:
-                              activeProposal.discountType === 'percent'
-                                ? Math.min(100, v)
-                                : Math.round(v),
+                              draft.discountType === 'percent' ? Math.min(100, v) : Math.round(v),
                           });
                         }}
-                        className="h-10 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3.5 font-mono text-sm font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
                       />
                     </div>
                   </div>
 
-                  {/* Deliverables Editor */}
-                  <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3.5">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#0F2936]">
-                        Состав работ ({activeProposal.deliverables.length})
+                  {/* RECOMMENDED DISCOUNT WIDGET (STRICTLY INSIDE PROPOSAL BUILDER ONLY) */}
+                  <div
+                    className={`rounded-2xl border p-3.5 ${
+                      discountRec.isCurrentOverFotLimit
+                        ? 'border-[#FDA4AF] bg-gradient-to-br from-[#FFF1F2] to-[#FFF7ED]'
+                        : 'border-[#0D9488]/28 bg-gradient-to-br from-[#F0FDFA] to-[#F0F9FF]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F2936]">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#0D9488]" />
+                        <span>Рекомендуемая скидка (порог ФОТ {discountRec.fotLimitPercent}%)</span>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                          discountRec.isCurrentOverFotLimit
+                            ? 'bg-[#E11D48] text-white'
+                            : 'bg-white text-[#0D9488]'
+                        }`}
+                      >
+                        ФОТ {discountRec.currentFotPercent.toFixed(1)}%
                       </span>
+                    </div>
+
+                    <p className="mt-1 text-[11px] leading-relaxed text-[#4C6D7C]">
+                      Учитывает рост доли ФОТ при снижении суммы договора и сохраняет целевую
+                      маржинальность студии.
+                    </p>
+
+                    {/* Optional custom FOT input */}
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0EA5E9]/14 bg-white/85 px-3 py-2 text-[11px]">
+                      <span className="text-[#4C6D7C]">
+                        Прогноз ФОТ ({discountRec.isFotAutoEstimated ? 'авто 34%' : 'вручную'}):
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          step={5000}
+                          value={
+                            draft.estimatedFotCost && draft.estimatedFotCost > 0
+                              ? draft.estimatedFotCost
+                              : ''
+                          }
+                          placeholder={String(discountRec.estimatedFotCost)}
+                          onChange={(e) => {
+                            const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                            patchDraft({ estimatedFotCost: v > 0 ? v : undefined });
+                          }}
+                          aria-label="Прогноз ФОТ проекта в рублях"
+                          className="h-7 w-24 rounded-lg border border-[#C5E6EC] bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                        />
+                        <span className="text-[#547585]">₽</span>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
+                      <div className="rounded-xl bg-white/85 px-3 py-2">
+                        <div className="text-[10px] font-sans text-[#547585]">Рекомендуем</div>
+                        <div className="mt-0.5 font-bold text-[#0D9488]">
+                          {formatCurrency(Math.max(0, discountRec.recommendedDiscountRub))} (
+                          {Math.max(0, discountRec.recommendedDiscountPercent)}%)
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-white/85 px-3 py-2">
+                        <div className="text-[10px] font-sans text-[#547585]">Потолок при ФОТ ≤ 45%</div>
+                        <div className="mt-0.5 font-bold text-[#0F2936]">
+                          {formatCurrency(Math.max(0, discountRec.maxSafeDiscountRub))} (
+                          {Math.max(0, discountRec.maxSafeDiscountPercent).toFixed(1)}%)
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#4C6D7C]">
+                      <span>
+                        Итог со скидкой:{' '}
+                        <strong className="font-mono text-[#0F2936]">
+                          {formatCurrency(discountRec.resultingContractAtRecommended)}
+                        </strong>
+                      </span>
+                      <span>
+                        ФОТ станет:{' '}
+                        <strong className="font-mono text-[#0D9488]">
+                          {discountRec.resultingFotPercentAtRecommended.toFixed(1)}%
+                        </strong>{' '}
+                        · Маржа:{' '}
+                        <strong className="font-mono text-[#0F2936]">
+                          {discountRec.resultingMarginPercentAtRecommended.toFixed(0)}%
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          patchProposal({ deliverables: [...selectedTariff.deliverables] })
-                        }
-                        className="text-[11px] font-medium text-[#0284C7] hover:underline"
+                        onClick={() => handleApplyRecommendedDiscount('fixed')}
+                        className="btn-pulse flex h-8 flex-1 items-center justify-center gap-1 rounded-full px-3 text-[11px] font-semibold whitespace-nowrap"
                       >
-                        По шаблону тарифа
+                        Подставить {formatCurrency(Math.max(0, discountRec.recommendedDiscountRub))}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyRecommendedDiscount('percent')}
+                        className="flex h-8 items-center justify-center rounded-full border border-[#0D9488]/30 bg-white px-3 text-[11px] font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white whitespace-nowrap"
+                      >
+                        В % ({Math.max(0, discountRec.recommendedDiscountPercent)}%)
                       </button>
                     </div>
+                  </div>
+
+                  {/* Extra Options */}
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-[#0F2936]">Дополнительные опции</div>
+                    {draft.extraOptions.map((opt) => (
+                      <div
+                        key={opt.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 ${
+                          opt.enabled
+                            ? 'border-[#0D9488]/35 bg-[#F0FDFA]/70'
+                            : 'border-[#0EA5E9]/14 bg-white'
+                        }`}
+                      >
+                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={opt.enabled}
+                            onChange={() =>
+                              patchDraft({
+                                extraOptions: draft.extraOptions.map((o) =>
+                                  o.id === opt.id ? { ...o, enabled: !o.enabled } : o
+                                ),
+                              })
+                            }
+                            className="h-4 w-4 shrink-0 accent-[#0D9488]"
+                          />
+                          <span className="truncate font-medium text-[#0F2936]">{opt.title}</span>
+                        </label>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={opt.price}
+                            onChange={(e) =>
+                              patchDraft({
+                                extraOptions: draft.extraOptions.map((o) =>
+                                  o.id === opt.id
+                                    ? {
+                                        ...o,
+                                        price: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                                      }
+                                    : o
+                                ),
+                              })
+                            }
+                            className="h-7 w-20 rounded-lg border border-[#0EA5E9]/20 bg-white px-2 text-right font-mono text-xs font-semibold"
+                          />
+                          <span className="text-[11px] text-[#547585]">₽</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* BLOCK C: TEMPLATE SECTIONS & WHAT CLIENT RECEIVES ON HAND */}
+              <section className="bento-card space-y-4 p-5">
+                <div className="border-b border-[#0EA5E9]/12 pb-3">
+                  <div className="text-[11px] font-semibold text-[#0D9488]">Блок В</div>
+                  <h2 className="text-base font-semibold text-[#0F2936]">
+                    Состав проекта и выдача на руки
+                  </h2>
+                </div>
+
+                {/* Main Deliverables («В проектную часть войдёт» or «В проект войдёт») */}
+                <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
+                  <div className="mb-2 text-xs font-semibold text-[#0F2936]">
+                    {isTwoStage ? 'В проект войдёт' : 'В проектную часть войдёт'} (
+                    {draft.deliverables.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {draft.deliverables.map((item, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={item}
+                          onChange={(e) => updateStringList('deliverables', idx, e.target.value)}
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/16 bg-white px-2.5 text-xs text-[#0F2936]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeFromStringList('deliverables', idx)}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
+                          aria-label="Удалить"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newDeliverableText}
+                      onChange={(e) => setNewDeliverableText(e.target.value)}
+                      placeholder="Добавить пункт..."
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-dashed border-[#0EA5E9]/30 bg-white px-2.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        appendToStringList('deliverables', newDeliverableText, () =>
+                          setNewDeliverableText('')
+                        )
+                      }
+                      className="rounded-lg bg-[#0D9488] px-3 text-xs font-semibold text-white"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                {/* Template-Specific Section: 3-stage «Вне проекта» OR 2-stage «Что ещё» + «БОНУС» */}
+                {!isTwoStage ? (
+                  <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
+                    <div className="mb-2 text-xs font-semibold text-[#0F2936]">
+                      Вне проекта ({outsideItems.length})
+                    </div>
                     <div className="space-y-1.5">
-                      {activeProposal.deliverables.map((item, idx) => (
+                      {outsideItems.map((item, idx) => (
                         <div key={idx} className="flex items-center gap-1.5">
-                          <span className="w-5 shrink-0 font-mono text-[11px] text-[#547585]">
-                            {idx + 1}.
-                          </span>
                           <input
                             type="text"
                             value={item}
-                            onChange={(e) => handleUpdateDeliverable(idx, e.target.value)}
-                            className="h-8 flex-1 rounded-lg border border-[#0EA5E9]/16 bg-white px-2.5 text-xs text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                            onChange={(e) =>
+                              updateStringList('outsideProjectItems', idx, e.target.value)
+                            }
+                            className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/16 bg-white px-2.5 text-xs text-[#0F2936]"
                           />
                           <button
                             type="button"
-                            onClick={() => handleRemoveDeliverable(idx)}
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:bg-rose-50 hover:text-[#E11D48]"
-                            aria-label="Удалить пункт"
+                            onClick={() => removeFromStringList('outsideProjectItems', idx)}
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
+                            aria-label="Удалить"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -863,690 +1182,395 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                     <div className="mt-2 flex gap-1.5">
                       <input
                         type="text"
-                        value={newDeliverableText}
-                        onChange={(e) => setNewDeliverableText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddDeliverable();
-                          }
-                        }}
-                        placeholder="Добавить пункт состава работ..."
-                        className="h-8 flex-1 rounded-lg border border-dashed border-[#0EA5E9]/28 bg-white px-2.5 text-xs text-[#0F2936] placeholder:text-[#8BA5B2] focus:border-[#0284C7] focus:outline-none"
+                        value={newOutsideText}
+                        onChange={(e) => setNewOutsideText(e.target.value)}
+                        placeholder="Добавить пункт «Вне проекта»..."
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-dashed border-[#0EA5E9]/30 bg-white px-2.5 text-xs"
                       />
                       <button
                         type="button"
-                        onClick={handleAddDeliverable}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#0D9488]/30 bg-[#F0FDFA] px-2.5 text-xs font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Добавить
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Extra Options */}
-                  <div>
-                    <div className="mb-2 text-xs font-semibold text-[#0F2936]">
-                      Дополнительные опции
-                    </div>
-                    <div className="space-y-2">
-                      {activeProposal.extraOptions.map((opt) => (
-                        <div
-                          key={opt.id}
-                          className={`rounded-2xl border p-3 transition-colors ${
-                            opt.enabled
-                              ? 'border-[#0D9488]/35 bg-[#F0FDFA]/70'
-                              : 'border-[#0EA5E9]/14 bg-white/80'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2.5">
-                            <label className="flex flex-1 cursor-pointer items-start gap-2.5">
-                              <input
-                                type="checkbox"
-                                checked={opt.enabled}
-                                onChange={() => handleToggleExtra(opt.id)}
-                                className="mt-0.5 h-4 w-4 rounded border-[#94B8C6] accent-[#0D9488]"
-                              />
-                              <span className="min-w-0">
-                                <span className="block text-xs font-semibold text-[#0F2936]">
-                                  {opt.title}
-                                </span>
-                                <span className="mt-0.5 block text-[11px] leading-snug text-[#547585]">
-                                  {opt.description}
-                                </span>
-                              </span>
-                            </label>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <input
-                                type="number"
-                                min={0}
-                                step={1000}
-                                value={opt.price}
-                                onChange={(e) => handleExtraPriceChange(opt.id, e.target.value)}
-                                aria-label={`Стоимость опции ${opt.title}`}
-                                className="h-8 w-24 rounded-lg border border-[#0EA5E9]/20 bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                              />
-                              <span className="text-xs text-[#547585]">₽</span>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* BLOCK C: Financial Calculation, Payment Schedule & Terms */}
-              <section className="bento-card p-5 sm:p-6">
-                <div className="border-b border-[#0EA5E9]/12 pb-3.5">
-                  <div className="text-[11px] font-semibold text-[#0D9488]">Блок В</div>
-                  <h2 className="text-base font-semibold text-[#0F2936]">
-                    Финансовый расчёт, этапы оплат и условия
-                  </h2>
-                </div>
-
-                <div className="mt-4 space-y-4">
-                  {/* Measurement Advance Toggle */}
-                  <div className="rounded-2xl border border-[#0D9488]/24 bg-[#F0FDFA]/75 p-3.5">
-                    <label className="flex cursor-pointer items-start gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={activeProposal.deductMeasurementAdvance}
-                        onChange={(e) =>
-                          patchProposal({ deductMeasurementAdvance: e.target.checked })
+                        onClick={() =>
+                          appendToStringList('outsideProjectItems', newOutsideText, () =>
+                            setNewOutsideText('')
+                          )
                         }
-                        className="mt-0.5 h-4 w-4 rounded border-[#0D9488] accent-[#0D9488]"
-                      />
-                      <span className="text-xs font-semibold text-[#0F2936]">
-                        Учесть аванс за замеры (вычесть из 1-го этапа)
-                      </span>
-                    </label>
-
-                    {activeProposal.deductMeasurementAdvance && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pl-6">
-                        <span className="text-xs text-[#4C6D7C]">Сумма аванса за замеры:</span>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min={0}
-                            step={1000}
-                            value={activeProposal.measurementAdvanceAmount}
-                            onChange={(e) =>
-                              patchProposal({
-                                measurementAdvanceAmount: Math.max(
-                                  0,
-                                  Math.round(Number(e.target.value) || 0)
-                                ),
-                              })
-                            }
-                            className="h-9 w-28 rounded-xl border border-[#0D9488]/30 bg-white px-3 text-right font-mono text-xs font-bold tabular-nums text-[#0F2936] focus:border-[#0D9488] focus:outline-none"
-                          />
-                          <span className="text-xs font-medium text-[#4C6D7C]">₽</span>
-                        </div>
-                        {financials.advanceOverflowApplied && (
-                          <p className="w-full text-[11px] text-[#0F766E]">
-                            Аванс превышает сумму 1-го этапа — остаток вычета автоматически перенесён на следующий этап без ухода в минус.
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Payment Schedule Template */}
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[#4C6D7C]">
-                      Шаблон графика платежей
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectPaymentTemplate('3-stage-30-50-20')}
-                        className={`rounded-2xl border px-3 py-2.5 text-left transition-all ${
-                          activeProposal.paymentTemplate === '3-stage-30-50-20'
-                            ? 'border-[#0D9488]/45 bg-[#F0FDFA] shadow-xs'
-                            : 'border-[#0EA5E9]/16 bg-white hover:border-[#0EA5E9]/35'
-                        }`}
+                        className="rounded-lg bg-[#0D9488] px-3 text-xs font-semibold text-white"
                       >
-                        <div className="font-mono text-xs font-bold text-[#0F2936]">
-                          30% / 50% / 20%
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-[#547585]">3 этапа оплаты</div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSelectPaymentTemplate('2-stage-50-50')}
-                        className={`rounded-2xl border px-3 py-2.5 text-left transition-all ${
-                          activeProposal.paymentTemplate === '2-stage-50-50'
-                            ? 'border-[#0D9488]/45 bg-[#F0FDFA] shadow-xs'
-                            : 'border-[#0EA5E9]/16 bg-white hover:border-[#0EA5E9]/35'
-                        }`}
-                      >
-                        <div className="font-mono text-xs font-bold text-[#0F2936]">50% / 50%</div>
-                        <div className="mt-0.5 text-[11px] text-[#547585]">2 этапа оплаты</div>
+                        +
                       </button>
                     </div>
                   </div>
-
-                  {/* Stage Working Days & Auto-Calculated Amounts */}
-                  <div className="space-y-2">
-                    {financials.stages.map((st, idx) => (
-                      <div
-                        key={st.order}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0EA5E9]/14 bg-[#F6FBFD] px-3 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-[#0F2936]">
-                            Этап {st.order} ({st.sharePercent}%)
-                          </div>
-                          {st.deductedAdvance > 0 && (
-                            <div className="text-[10px] text-[#0D9488]">
-                              Вычтен аванс −{formatCurrency(st.deductedAdvance)}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <div className="flex items-center gap-1">
+                ) : (
+                  <>
+                    <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
+                      <div className="mb-2 text-xs font-semibold text-[#0F2936]">
+                        Что ещё ({whatsMoreItems.length})
+                      </div>
+                      <div className="space-y-1.5">
+                        {whatsMoreItems.map((item, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
                             <input
-                              type="number"
-                              min={1}
-                              max={120}
-                              value={st.workingDays}
-                              onChange={(e) => handleStageDaysChange(idx, e.target.value)}
-                              aria-label={`Срок этапа ${st.order} в рабочих днях`}
-                              className="h-8 w-14 rounded-lg border border-[#0EA5E9]/20 bg-white px-2 text-center font-mono text-xs font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                              type="text"
+                              value={item}
+                              onChange={(e) =>
+                                updateStringList('whatsMoreItems', idx, e.target.value)
+                              }
+                              className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/16 bg-white px-2.5 text-xs text-[#0F2936]"
                             />
-                            <span className="text-[11px] text-[#547585]">р.д.</span>
+                            <button
+                              type="button"
+                              onClick={() => removeFromStringList('whatsMoreItems', idx)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
+                              aria-label="Удалить"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
-                          <span className="min-w-[92px] text-right font-mono text-xs font-bold tabular-nums text-[#0F2936]">
-                            {formatCurrency(st.payableAmount)}
-                          </span>
-                        </div>
+                        ))}
+                      </div>
+                      <div className="mt-2 flex gap-1.5">
+                        <input
+                          type="text"
+                          value={newWhatsMoreText}
+                          onChange={(e) => setNewWhatsMoreText(e.target.value)}
+                          placeholder="Добавить пункт «Что ещё»..."
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-dashed border-[#0EA5E9]/30 bg-white px-2.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            appendToStringList('whatsMoreItems', newWhatsMoreText, () =>
+                              setNewWhatsMoreText('')
+                            )
+                          }
+                          className="rounded-lg bg-[#0D9488] px-3 text-xs font-semibold text-white"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-[#0D9488]/25 bg-[#F0FDFA]/80 p-3">
+                      <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#0F766E]">
+                        <Gift className="h-3.5 w-3.5" />
+                        БОНУС для заказчика
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={draft.bonusText ?? ''}
+                        onChange={(e) => patchDraft({ bonusText: e.target.value })}
+                        className="w-full rounded-xl border border-[#0D9488]/25 bg-white px-3 py-2 text-xs text-[#0F2936] focus:border-[#0D9488] focus:outline-none"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {/* «Что вы получаете на руки» (replaces «Формат выдачи») */}
+                <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
+                  <div className="mb-2 text-xs font-semibold text-[#0F2936]">
+                    Что вы получаете на руки ({handoverItems.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {handoverItems.map((item, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={item}
+                          onChange={(e) => updateStringList('handoverItems', idx, e.target.value)}
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/16 bg-white px-2.5 text-xs text-[#0F2936]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeFromStringList('handoverItems', idx)}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
+                          aria-label="Удалить"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     ))}
                   </div>
-
-                  {/* Terms & Studio Contacts */}
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Кругов правок
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={10}
-                        value={activeProposal.revisionRounds}
-                        onChange={(e) =>
-                          patchProposal({
-                            revisionRounds: Math.max(1, Math.round(Number(e.target.value) || 1)),
-                          })
-                        }
-                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Срок действия КП, дн.
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={90}
-                        value={activeProposal.validityDays}
-                        onChange={(e) =>
-                          patchProposal({
-                            validityDays: Math.max(1, Math.round(Number(e.target.value) || 14)),
-                          })
-                        }
-                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                      />
-                    </div>
+                  <div className="mt-2 flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newHandoverText}
+                      onChange={(e) => setNewHandoverText(e.target.value)}
+                      placeholder="Добавить пункт выдачи..."
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-dashed border-[#0EA5E9]/30 bg-white px-2.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        appendToStringList('handoverItems', newHandoverText, () =>
+                          setNewHandoverText('')
+                        )
+                      }
+                      className="rounded-lg bg-[#0D9488] px-3 text-xs font-semibold text-white"
+                    >
+                      +
+                    </button>
                   </div>
+                </div>
 
+                {/* Studio Contacts */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                      Формат выдачи проекта
+                      Телефон студии
                     </label>
                     <input
                       type="text"
-                      value={activeProposal.albumFormat}
-                      onChange={(e) => patchProposal({ albumFormat: e.target.value })}
-                      className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                      value={draft.studioPhone}
+                      onChange={(e) => patchDraft({ studioPhone: e.target.value })}
+                      placeholder="+7 (900) 000-00-00"
+                      className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                     />
                   </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Телефон студии (в КП)
-                      </label>
-                      <input
-                        type="text"
-                        value={activeProposal.studioPhone}
-                        onChange={(e) => patchProposal({ studioPhone: e.target.value })}
-                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Email / сайт (в КП)
-                      </label>
-                      <input
-                        type="text"
-                        value={activeProposal.studioEmail}
-                        onChange={(e) => patchProposal({ studioEmail: e.target.value })}
-                        className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                      Подписант от студии
+                      Email студии
                     </label>
                     <input
                       type="text"
-                      value={activeProposal.directorName}
-                      onChange={(e) => patchProposal({ directorName: e.target.value })}
-                      className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                      Примечания и особые условия
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={activeProposal.extraNotes}
-                      onChange={(e) => patchProposal({ extraNotes: e.target.value })}
-                      className="w-full rounded-xl border border-[#0EA5E9]/22 bg-white p-3 text-xs leading-relaxed text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                      value={draft.studioEmail}
+                      onChange={(e) => patchDraft({ studioEmail: e.target.value })}
+                      placeholder="hello@yourstudio.ru"
+                      className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                     />
                   </div>
                 </div>
               </section>
             </div>
 
-            {/* RIGHT COLUMN: Live A4 Document Sheet (Always visible in Print) */}
+            {/* RIGHT: LIVE A4 DOCUMENT PREVIEW */}
             <div
-              className={`lg:sticky lg:top-[84px] lg:col-span-7 print:block ${
+              className={`lg:col-span-7 ${
                 mobilePane === 'preview' ? 'block' : 'hidden lg:block'
               }`}
             >
               <article
                 id="proposal-print-sheet"
-                className="overflow-hidden rounded-[20px] border border-[#0EA5E9]/18 bg-white text-[#0F2936] shadow-[0_22px_60px_-18px_rgba(15,41,54,0.16)]"
+                className="mx-auto rounded-[24px] border border-[#0EA5E9]/18 bg-white p-6 text-[#0F2936] shadow-[0_18px_48px_-18px_rgba(15,41,54,0.16)] sm:p-9"
               >
-                {/* Document Header Band */}
-                <header className="print-avoid-break border-b border-[#0EA5E9]/16 bg-gradient-to-r from-[#F0FDFA] via-[#F2FAFC] to-[#E6F6FD] px-6 py-6 sm:px-9 sm:py-7">
-                  <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
-                    <div>
-                      <LogoPulse />
-                      <div className="mt-3 text-[11px] font-medium text-[#4C6D7C]">
-                        {activeProposal.objectType} · Индивидуальное предложение
-                      </div>
+                {/* Document Masthead */}
+                <header className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0D9488] pb-5">
+                  <StudioLogo variant="document" brand={brandSettings} />
+                  <div className="text-right">
+                    <div className="text-sm font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                      Коммерческое предложение
                     </div>
-
-                    <div className="text-left sm:text-right">
-                      <div className="text-[11px] font-semibold tracking-wide text-[#0D9488]">
-                        КОММЕРЧЕСКОЕ ПРЕДЛОЖЕНИЕ
-                      </div>
-                      <div className="mt-0.5 font-mono text-lg font-bold tracking-tight text-[#0F2936]">
-                        № {activeProposal.number}
-                      </div>
-                      <div className="mt-1 font-mono text-[11px] tabular-nums text-[#4C6D7C]">
-                        от {formatDate(activeProposal.createdAt)} · действует до{' '}
-                        {formatDate(financials.validUntilDate)}
-                      </div>
+                    <div className="mt-1 font-mono text-xs text-[#547585]">
+                      {draft.number} · от {formatDate(draft.createdAt)}
                     </div>
+                    {getBrandContacts(brandSettings) && (
+                      <div className="mt-1 text-[11px] text-[#547585]">
+                        {getBrandContacts(brandSettings)}
+                      </div>
+                    )}
                   </div>
                 </header>
 
-                {/* Document Body */}
-                <div className="space-y-6 px-6 py-6 sm:px-9 sm:py-7">
-                  {/* Client & Object Summary Grid */}
-                  <section className="print-section grid grid-cols-1 gap-4 rounded-2xl border border-[#DDF0F4] bg-[#F7FCFD] p-4 sm:grid-cols-2 sm:p-5">
-                    <div>
-                      <div className="text-[10px] font-semibold tracking-wider text-[#547585] uppercase">
-                        Заказчик
-                      </div>
-                      <div className="mt-1 text-sm font-semibold text-[#0F2936]">
-                        {activeProposal.clientName.trim() || 'Имя заказчика не указано'}
-                      </div>
-                      <div className="mt-0.5 text-xs text-[#4C6D7C]">
-                        {activeProposal.clientContact.trim() || 'Контакт не указан'}
-                      </div>
+                {/* Passport Strip */}
+                <div className="mt-5 grid grid-cols-1 gap-3 rounded-2xl border border-[#D4ECF1] bg-[#F4FAFC] p-4 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <div className="text-base font-bold text-[#0F2936]">
+                      {draft.objectName.trim() || 'Дизайн-проект интерьера'}
                     </div>
-
-                    <div className="sm:border-l sm:border-[#DDF0F4] sm:pl-5">
-                      <div className="text-[10px] font-semibold tracking-wider text-[#547585] uppercase">
-                        Объект проектирования
-                      </div>
-                      <div className="mt-1 text-sm font-semibold text-[#0F2936]">
-                        {[activeProposal.city.trim(), activeProposal.objectName.trim()]
-                          .filter(Boolean)
-                          .join(', ') || 'Объект не указан'}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4C6D7C]">
-                        <span>
-                          Площадь:{' '}
-                          <strong className="font-mono tabular-nums text-[#0F2936]">
-                            {financials.safeAreaSqm} м²
-                          </strong>
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          Срок:{' '}
-                          <strong className="font-mono tabular-nums text-[#0F2936]">
-                            {financials.totalWorkingDays} раб. дн.
-                          </strong>
-                        </span>
-                      </div>
-                      {activeProposal.measurementLink.trim() && (
-                        <div className="mt-1.5 truncate text-[11px]">
-                          <a
-                            href={normalizeUrl(activeProposal.measurementLink.trim())}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="font-medium text-[#0284C7] underline decoration-[#0284C7]/35 underline-offset-2"
-                          >
-                            Обмерный план / ТЗ: {activeProposal.measurementLink.trim()}
-                          </a>
-                        </div>
-                      )}
+                    <div className="mt-1 text-xs text-[#4C6D7C]">
+                      {[draft.objectType, draft.city ? `г. ${draft.city}` : '', `${financials.safeAreaSqm} м²`]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </div>
-                  </section>
-
-                  {/* Scope of Work Table */}
-                  <section className="print-section">
-                    <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="text-sm font-bold text-[#0F2936]">
-                        1. Состав работ и расчёт стоимости
-                      </h3>
-                      <span className="text-xs font-medium text-[#0D9488]">
-                        Пакет «{selectedTariff.title}»
-                      </span>
-                    </div>
-
-                    <div className="overflow-hidden rounded-2xl border border-[#DDF0F4]">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-[#DDF0F4] bg-[#F2FAFC] text-[11px] font-semibold text-[#4C6D7C]">
-                            <th className="px-4 py-2.5">Наименование работ</th>
-                            <th className="px-3 py-2.5 text-right whitespace-nowrap">Объём / ставка</th>
-                            <th className="px-4 py-2.5 text-right whitespace-nowrap">Стоимость</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#E7F4F7]">
-                          <tr className="print-avoid-break bg-white">
-                            <td className="px-4 py-3 align-top">
-                              <div className="font-semibold text-[#0F2936]">
-                                {selectedTariff.title}
-                              </div>
-                              <ul className="mt-2 space-y-1 text-[11px] leading-relaxed text-[#4C6D7C]">
-                                {activeProposal.deliverables
-                                  .filter((d) => d.trim().length > 0)
-                                  .map((line, i) => (
-                                    <li key={i} className="flex items-start gap-2">
-                                      <span className="mt-0.5 font-mono text-[10px] font-semibold text-[#0D9488]">
-                                        {String(i + 1).padStart(2, '0')}
-                                      </span>
-                                      <span>{line}</span>
-                                    </li>
-                                  ))}
-                              </ul>
-                            </td>
-                            <td className="px-3 py-3 text-right align-top font-mono text-[11px] tabular-nums text-[#4C6D7C] whitespace-nowrap">
-                              {financials.safeAreaSqm} м² ×{' '}
-                              {financials.ratePerSqm.toLocaleString('ru-RU')} ₽
-                            </td>
-                            <td className="px-4 py-3 text-right align-top font-mono text-xs font-bold tabular-nums text-[#0F2936] whitespace-nowrap">
-                              {formatCurrency(financials.baseDesignTotal)}
-                            </td>
-                          </tr>
-
-                          {enabledExtras.map((opt) => (
-                            <tr key={opt.id} className="print-avoid-break bg-white">
-                              <td className="px-4 py-2.5 align-top">
-                                <div className="font-semibold text-[#0F2936]">{opt.title}</div>
-                                <div className="mt-0.5 text-[11px] text-[#547585]">
-                                  {opt.description}
-                                </div>
-                              </td>
-                              <td className="px-3 py-2.5 text-right align-top text-[11px] text-[#547585] whitespace-nowrap">
-                                Доп. опция
-                              </td>
-                              <td className="px-4 py-2.5 text-right align-top font-mono text-xs font-bold tabular-nums text-[#0F2936] whitespace-nowrap">
-                                {formatCurrency(opt.price)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Transparent Financial Summary */}
-                    <div className="print-avoid-break mt-4 rounded-2xl border border-[#0D9488]/22 bg-gradient-to-r from-[#F0FDFA] via-[#F2FAFC] to-[#E8F6FD] p-4 sm:p-5">
-                      <div className="space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between text-[#4C6D7C]">
-                          <span>Стоимость проектных работ ({financials.safeAreaSqm} м²)</span>
-                          <span className="font-mono font-semibold tabular-nums text-[#0F2936]">
-                            {formatCurrency(financials.baseDesignTotal)}
-                          </span>
-                        </div>
-
-                        {financials.extrasTotal > 0 && (
-                          <div className="flex items-center justify-between text-[#4C6D7C]">
-                            <span>Дополнительные опции ({enabledExtras.length})</span>
-                            <span className="font-mono font-semibold tabular-nums text-[#0F2936]">
-                              +{formatCurrency(financials.extrasTotal)}
-                            </span>
-                          </div>
-                        )}
-
-                        {financials.discountAmount > 0 && (
-                          <div className="flex items-center justify-between text-[#0D9488]">
-                            <span>
-                              Персональная скидка (
-                              {activeProposal.discountType === 'percent'
-                                ? `${activeProposal.discountValue}%`
-                                : `${financials.discountEffectivePercent.toFixed(1)}%`}
-                              )
-                            </span>
-                            <span className="font-mono font-semibold tabular-nums">
-                              −{formatCurrency(financials.discountAmount)}
-                            </span>
-                          </div>
-                        )}
-
-                        <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 border-t border-[#0D9488]/20 pt-3">
-                          <div>
-                            <div className="text-sm font-bold text-[#0F2936]">
-                              Итоговая стоимость проекта
-                            </div>
-                            {financials.safeAreaSqm > 0 && (
-                              <div className="mt-0.5 text-[11px] text-[#4C6D7C]">
-                                Итоговая ставка:{' '}
-                                <span className="font-mono font-semibold tabular-nums text-[#0F766E]">
-                                  {financials.effectiveRatePerSqm.toLocaleString('ru-RU')} ₽/м²
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                          <div className="font-mono text-2xl font-bold tracking-tight tabular-nums text-[#0D9488]">
-                            {formatCurrency(financials.finalTotal)}
-                          </div>
-                        </div>
+                    {(draft.clientName || draft.clientContact) && (
+                      <div className="mt-1 text-xs text-[#547585]">
+                        Заказчик: {[draft.clientName, draft.clientContact].filter(Boolean).join(' · ')}
                       </div>
-                    </div>
-                  </section>
-
-                  {/* Payment Schedule Table */}
-                  <section className="print-section">
-                    <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="text-sm font-bold text-[#0F2936]">
-                        2. График платежей и ориентировочные сроки
-                      </h3>
-                      <span className="font-mono text-[11px] font-semibold tabular-nums text-[#4C6D7C]">
-                        Схема{' '}
-                        {activeProposal.paymentTemplate === '2-stage-50-50'
-                          ? '50% / 50%'
-                          : '30% / 50% / 20%'}
-                      </span>
-                    </div>
-
-                    <div className="overflow-hidden rounded-2xl border border-[#DDF0F4]">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-[#DDF0F4] bg-[#F2FAFC] text-[11px] font-semibold text-[#4C6D7C]">
-                            <th className="px-4 py-2.5">Этап оплаты</th>
-                            <th className="px-3 py-2.5 text-center whitespace-nowrap">Доля</th>
-                            <th className="px-3 py-2.5 text-center whitespace-nowrap">Срок</th>
-                            <th className="px-4 py-2.5 text-right whitespace-nowrap">Сумма к оплате</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#E7F4F7]">
-                          {activeProposal.deductMeasurementAdvance &&
-                            financials.measurementAdvance > 0 && (
-                              <tr className="print-avoid-break bg-[#F0FDFA]/60">
-                                <td className="px-4 py-2.5">
-                                  <div className="font-semibold text-[#0F766E]">
-                                    Аванс за лазерные обмеры (зачтён)
-                                  </div>
-                                  <div className="text-[10px] text-[#4C6D7C]">
-                                    Вычитается из платежа 1-го этапа при заключении договора
-                                  </div>
-                                </td>
-                                <td className="px-3 py-2.5 text-center font-mono text-[11px] text-[#0F766E]">
-                                  Зачёт
-                                </td>
-                                <td className="px-3 py-2.5 text-center font-mono text-[11px] text-[#4C6D7C]">
-                                  Выполнено
-                                </td>
-                                <td className="px-4 py-2.5 text-right font-mono text-xs font-bold tabular-nums text-[#0F766E] whitespace-nowrap">
-                                  {formatCurrency(financials.measurementAdvance)}
-                                </td>
-                              </tr>
-                            )}
-
-                          {financials.stages.map((st) => (
-                            <tr key={st.order} className="print-avoid-break bg-white">
-                              <td className="px-4 py-2.5">
-                                <div className="font-semibold text-[#0F2936]">{st.title}</div>
-                                {st.note && (
-                                  <div className="mt-0.5 text-[10px] font-medium text-[#0D9488]">
-                                    {st.note}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="px-3 py-2.5 text-center font-mono text-[11px] tabular-nums text-[#4C6D7C]">
-                                {st.sharePercent}%
-                              </td>
-                              <td className="px-3 py-2.5 text-center font-mono text-[11px] tabular-nums text-[#4C6D7C] whitespace-nowrap">
-                                {st.workingDays} раб. дн.
-                              </td>
-                              <td className="px-4 py-2.5 text-right font-mono text-xs font-bold tabular-nums text-[#0F2936] whitespace-nowrap">
-                                {formatCurrency(st.payableAmount)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                        <tfoot>
-                          <tr className="print-avoid-break border-t border-[#DDF0F4] bg-[#F7FCFD] font-semibold">
-                            <td className="px-4 py-2.5 text-xs text-[#0F2936]" colSpan={2}>
-                              Итого по графику
-                              {financials.measurementAdvance > 0
-                                ? ' (с учётом аванса за замеры)'
-                                : ''}
-                            </td>
-                            <td className="px-3 py-2.5 text-center font-mono text-xs tabular-nums text-[#0F2936] whitespace-nowrap">
-                              {financials.totalWorkingDays} раб. дн.
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-sm font-bold tabular-nums text-[#0D9488] whitespace-nowrap">
-                              {formatCurrency(
-                                financials.totalPayableStages + financials.measurementAdvance
-                              )}
-                            </td>
-                          </tr>
-                        </tfoot>
-                      </table>
-                    </div>
-                  </section>
-
-                  {/* Terms & Conditions */}
-                  <section className="print-section rounded-2xl border border-[#DDF0F4] bg-[#F9FDFD] p-4 sm:p-5">
-                    <h3 className="text-xs font-bold tracking-wide text-[#0F2936] uppercase">
-                      3. Условия сотрудничества
-                    </h3>
-                    <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
-                      <div>
-                        <div className="text-[10px] font-medium text-[#547585]">
-                          Включённые правки
-                        </div>
-                        <div className="mt-0.5 font-semibold text-[#0F2936]">
-                          До {activeProposal.revisionRounds}{' '}
-                          {activeProposal.revisionRounds % 10 === 1 &&
-                          activeProposal.revisionRounds % 100 !== 11
-                            ? 'круга'
-                            : 'кругов'}{' '}
-                          правок на этап
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] font-medium text-[#547585]">Формат выдачи</div>
-                        <div className="mt-0.5 font-semibold text-[#0F2936]">
-                          {activeProposal.albumFormat || 'Альбом А3 + PDF'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] font-medium text-[#547585]">
-                          Срок действия КП
-                        </div>
-                        <div className="mt-0.5 font-semibold text-[#0F2936]">
-                          {activeProposal.validityDays} дн. (до{' '}
-                          <span className="font-mono tabular-nums">
-                            {formatDate(financials.validUntilDate)}
-                          </span>
-                          )
-                        </div>
-                      </div>
-                    </div>
-
-                    {activeProposal.extraNotes.trim() && (
-                      <p className="mt-3 border-t border-[#E1F2F6] pt-2.5 text-[11px] leading-relaxed text-[#4C6D7C]">
-                        {activeProposal.extraNotes}
-                      </p>
                     )}
-                  </section>
-
-                  {/* Studio Contacts & Signature Footer */}
-                  <footer className="print-section flex flex-col justify-between gap-6 border-t border-[#DDF0F4] pt-5 sm:flex-row sm:items-end">
-                    <div className="space-y-1 text-xs">
-                      <div className="font-semibold text-[#0F2936]">
-                        Студия дизайна интерьеров «Студия Пульс»
-                      </div>
-                      <div className="text-[#4C6D7C]">
-                        {[activeProposal.studioPhone.trim(), activeProposal.studioEmail.trim()]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                      <div className="pt-1 text-[11px] text-[#6B8B99]">
-                        {activeProposal.directorName}
-                      </div>
+                  </div>
+                  <div className="sm:text-right">
+                    <div className="text-[11px] text-[#547585]">Срок разработки</div>
+                    <div className="mt-0.5 text-sm font-bold text-[#0D9488]">
+                      {draft.durationLabel || getDefaultDurationLabel(draft.paymentTemplate)}
                     </div>
-
-                    <div className="flex items-end gap-6 text-[11px] text-[#547585]">
-                      <div className="w-36 border-b border-[#94B8C6] pb-1 text-center">
-                        Подпись студии
-                      </div>
-                      <div className="w-36 border-b border-[#94B8C6] pb-1 text-center">
-                        Согласовано заказчиком
-                      </div>
+                    <div className="mt-1 text-[11px] text-[#4C6D7C]">
+                      {isTwoStage ? 'Оплата: 50% / 50%' : 'Оплата: 30% / 50% / 20%'}
                     </div>
-                  </footer>
+                  </div>
                 </div>
+
+                {/* Cost Table */}
+                <section className="mt-6">
+                  <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                    Стоимость — {selectedTariff.title}
+                  </h3>
+                  <div className="mt-2.5 divide-y divide-[#E6F4F7] text-xs">
+                    <div className="flex items-center justify-between gap-3 py-2">
+                      <span>
+                        {selectedTariff.title} ({financials.safeAreaSqm} м² ×{' '}
+                        {formatCurrency(financials.ratePerSqm)}/м²)
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {formatCurrency(financials.baseDesignTotal)}
+                      </span>
+                    </div>
+
+                    {enabledExtras.map((opt) => (
+                      <div key={opt.id} className="flex items-center justify-between gap-3 py-2">
+                        <span>Доп. опция: {opt.title}</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          +{formatCurrency(opt.price)}
+                        </span>
+                      </div>
+                    ))}
+
+                    {financials.discountAmount > 0 && (
+                      <div className="flex items-center justify-between gap-3 py-2 text-[#0D9488]">
+                        <span>
+                          Персональная скидка ({financials.discountEffectivePercent.toFixed(1)}%)
+                        </span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          −{formatCurrency(financials.discountAmount)}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="mt-1 flex items-center justify-between gap-3 rounded-xl bg-[#F0FDFA] px-3 py-2.5 text-sm font-bold text-[#0F2936]">
+                      <span>
+                        Итого по проекту ({formatCurrency(financials.effectiveRatePerSqm)} / м²)
+                      </span>
+                      <span className="font-mono text-base tabular-nums text-[#0D9488]">
+                        {formatCurrency(financials.finalTotal)}
+                      </span>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Payment Stages */}
+                <section className="mt-6">
+                  <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                    {isTwoStage
+                      ? 'Порядок оплаты — 2 этапа (50% / 50%)'
+                      : 'Порядок оплаты — 3 этапа (30% / 50% / 20%)'}
+                  </h3>
+                  <div className="mt-2.5 divide-y divide-[#E6F4F7] text-xs">
+                    {financials.stages.map((st) => (
+                      <div
+                        key={st.order}
+                        className="flex flex-wrap items-start justify-between gap-2 py-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-[#0F2936]">{st.title}</div>
+                          {st.note && (
+                            <div className="mt-0.5 text-[11px] font-medium text-[#0D9488]">
+                              {st.note}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-baseline gap-3 font-mono tabular-nums">
+                          <span className="text-[11px] text-[#547585]">
+                            {st.workingDays} раб. дн.
+                          </span>
+                          <span className="font-bold text-[#0F2936]">
+                            {formatCurrency(st.payableAmount)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Template Section 1: Deliverables */}
+                <section className="mt-6">
+                  <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                    {isTwoStage ? 'В проект войдёт' : 'В проектную часть войдёт'}
+                  </h3>
+                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B]">
+                    {draft.deliverables.filter((s) => s.trim()).map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D9488]" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                {/* Template Section 2: 3-stage «Вне проекта» OR 2-stage «Что ещё» + «БОНУС» */}
+                {!isTwoStage ? (
+                  <section className="mt-6">
+                    <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                      Вне проекта
+                    </h3>
+                    <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#4C6D7C]">
+                      {outsideItems.filter((s) => s.trim()).map((item, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#94B4C2]" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : (
+                  <>
+                    <section className="mt-6">
+                      <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                        Что ещё
+                      </h3>
+                      <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B]">
+                        {whatsMoreItems.filter((s) => s.trim()).map((item, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0284C7]" />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+
+                    {(draft.bonusText || '').trim() && (
+                      <section className="mt-5 rounded-2xl border border-[#0D9488]/35 bg-[#F0FDFA] p-4">
+                        <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0D9488]">
+                          <Gift className="h-4 w-4" />
+                          <span>БОНУС</span>
+                        </div>
+                        <p className="mt-1.5 text-xs leading-relaxed text-[#0F2936]">
+                          {draft.bonusText}
+                        </p>
+                      </section>
+                    )}
+                  </>
+                )}
+
+                {/* «Что вы получаете на руки» */}
+                <section className="mt-6">
+                  <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                    Что вы получаете на руки
+                  </h3>
+                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B]">
+                    {handoverItems.filter((s) => s.trim()).map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D9488]" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                {/* Document Footer */}
+                <footer className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-[#DDF0F4] pt-4 text-[11px] text-[#547585]">
+                  <span>
+                    {[getDisplayStudioName(brandSettings), brandSettings.studioTagline]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  <span>
+                    {[
+                      getBrandContacts(brandSettings),
+                      draft.studioPhone,
+                      draft.studioEmail,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </footer>
               </article>
             </div>
           </div>

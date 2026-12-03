@@ -1,5 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Calculator, FileText, FolderOpen, Plus, RefreshCw, Ruler, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Calculator,
+  FileText,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  Ruler,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   buildPaymentStagesForScheme,
   createId,
@@ -23,7 +33,50 @@ interface ProjectModalProps {
   onClose: () => void;
 }
 
+interface EditablePaymentStage extends PaymentStage {
+  amountInput: string;
+}
+
 const STATUSES: ProjectStatus[] = ['В работе', 'На паузе', 'Заморожен', 'Сдан'];
+
+function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^\d.,]/g, '');
+  const firstSepIdx = cleaned.search(/[.,]/);
+  if (firstSepIdx === -1) return cleaned;
+  const intPart = cleaned.slice(0, firstSepIdx);
+  const sep = cleaned[firstSepIdx];
+  const fracPart = cleaned.slice(firstSepIdx + 1).replace(/[.,]/g, '');
+  return `${intPart}${sep}${fracPart}`;
+}
+
+function sanitizeIntegerInput(raw: string): string {
+  return raw.replace(/[^\d]/g, '');
+}
+
+function parseDecimalInput(val: string): number {
+  const normalized = val.replace(',', '.').trim();
+  if (!normalized) return 0;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function parseIntegerInput(val: string): number {
+  const cleaned = val.replace(/[^\d]/g, '');
+  if (!cleaned) return 0;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+}
+
+function toEditablePaymentStages(stages: PaymentStage[]): EditablePaymentStage[] {
+  return stages.map((ps) => {
+    const safeAmount = Math.max(0, Math.round(Number(ps.amount) || 0));
+    return {
+      ...ps,
+      amount: safeAmount,
+      amountInput: safeAmount > 0 ? String(safeAmount) : '',
+    };
+  });
+}
 
 export const ProjectModal: React.FC<ProjectModalProps> = ({
   open,
@@ -55,43 +108,85 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   const [measurementUrl, setMeasurementUrl] = useState('');
   const [folderUrl, setFolderUrl] = useState('');
   const [teamIds, setTeamIds] = useState<string[]>([]);
-  const [paymentStages, setPaymentStages] = useState<PaymentStage[]>([]);
+  const [paymentStages, setPaymentStages] = useState<EditablePaymentStage[]>([]);
   const [useTemplateWorkStages, setUseTemplateWorkStages] = useState(true);
   const [error, setError] = useState('');
 
-  // Initialize form whenever modal opens
+  // Track user edits & safe discard confirmation
+  const [isDirty, setIsDirty] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  // Refs to isolate form initialization from background Supabase/parent re-renders
+  const editingProjectRef = useRef<Project | null>(editingProject);
+  editingProjectRef.current = editingProject;
+
+  const teamRef = useRef<TeamMember[]>(team);
+  teamRef.current = team;
+
+  const defaultFotLimitRef = useRef<number>(defaultFotLimitPercent);
+  defaultFotLimitRef.current = defaultFotLimitPercent;
+
+  const wasOpenRef = useRef(false);
+  const initializedTargetKeyRef = useRef<string | null>(null);
+
+  const editingProjectId = editingProject?.id ?? null;
+
+  // Strictly initialize form ONLY on open transition (false -> true) or when editingProject.id changes.
+  // Background updates to `team`, `defaultFotLimitPercent`, or `editingProject` object references
+  // while the modal is open will NEVER reset user input.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      initializedTargetKeyRef.current = null;
+      setConfirmDiscardOpen(false);
+      return;
+    }
+
+    const targetKey = editingProjectId ? `edit:${editingProjectId}` : 'new';
+    if (wasOpenRef.current && initializedTargetKeyRef.current === targetKey) {
+      return;
+    }
+
+    wasOpenRef.current = true;
+    initializedTargetKeyRef.current = targetKey;
+
     setError('');
-    if (editingProject) {
-      const stagesTotal = editingProject.paymentStages.reduce(
+    setIsDirty(false);
+    setConfirmDiscardOpen(false);
+
+    const projectToEdit = editingProjectRef.current;
+    const currentTeam = teamRef.current;
+    const currentDefaultFot = defaultFotLimitRef.current || 45;
+
+    if (projectToEdit) {
+      const stagesTotal = projectToEdit.paymentStages.reduce(
         (acc, ps) => acc + (Number(ps.amount) || 0),
         0
       );
-      const area = editingProject.areaSqm || 0;
+      const area = projectToEdit.areaSqm || 0;
       const inferredRate =
-        editingProject.ratePerSqm ??
+        projectToEdit.ratePerSqm ??
         (area > 0 && stagesTotal > 0 ? Math.round(stagesTotal / area) : 2500);
-      const finalContract = editingProject.contractAmount ?? stagesTotal;
+      const finalContract = projectToEdit.contractAmount ?? stagesTotal;
 
-      setName(editingProject.name);
-      setAddress(editingProject.address);
+      setName(projectToEdit.name);
+      setAddress(projectToEdit.address);
       setAreaSqm(String(area));
       setRatePerSqm(String(inferredRate));
       setContractAmount(String(finalContract));
       setContractManuallyEdited(true);
-      setPaymentScheme(editingProject.paymentScheme || '3-stage-30-50-20');
-      setSeparateMeasurementFee(editingProject.separateMeasurementFee ?? false);
-      setMeasurementFeeAmount(String(editingProject.measurementFeeAmount ?? 10000));
-      setStatus(editingProject.status);
-      setClientContact(editingProject.clientContact);
-      setStartDate(editingProject.startDate || getTodayIso());
-      setFotLimitPercent(String(editingProject.fotLimitPercent || defaultFotLimitPercent || 45));
-      setProposalUrl(editingProject.links.proposalUrl);
-      setMeasurementUrl(editingProject.links.measurementUrl);
-      setFolderUrl(editingProject.links.folderUrl);
-      setTeamIds(editingProject.teamIds);
-      setPaymentStages(editingProject.paymentStages.map((ps) => ({ ...ps })));
+      setPaymentScheme(projectToEdit.paymentScheme || '3-stage-30-50-20');
+      setSeparateMeasurementFee(projectToEdit.separateMeasurementFee ?? false);
+      setMeasurementFeeAmount(String(projectToEdit.measurementFeeAmount ?? 10000));
+      setStatus(projectToEdit.status);
+      setClientContact(projectToEdit.clientContact);
+      setStartDate(projectToEdit.startDate || getTodayIso());
+      setFotLimitPercent(String(projectToEdit.fotLimitPercent || currentDefaultFot));
+      setProposalUrl(projectToEdit.links.proposalUrl);
+      setMeasurementUrl(projectToEdit.links.measurementUrl);
+      setFolderUrl(projectToEdit.links.folderUrl);
+      setTeamIds([...projectToEdit.teamIds]);
+      setPaymentStages(toEditablePaymentStages(projectToEdit.paymentStages));
       setUseTemplateWorkStages(false);
     } else {
       const today = getTodayIso();
@@ -112,29 +207,33 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       setStatus('В работе');
       setClientContact('');
       setStartDate(today);
-      setFotLimitPercent(String(defaultFotLimitPercent || 45));
+      setFotLimitPercent(String(currentDefaultFot));
       setProposalUrl('');
       setMeasurementUrl('');
       setFolderUrl('');
-      setTeamIds(team.map((m) => m.id));
+      setTeamIds(currentTeam.map((m) => m.id));
       setPaymentStages(
-        buildPaymentStagesForScheme({
-          scheme: defaultScheme,
-          contractTotal: defaultContract,
-          startDate: today,
-          separateMeasurementFee: true,
-          measurementFeeAmount: 10000,
-        })
+        toEditablePaymentStages(
+          buildPaymentStagesForScheme({
+            scheme: defaultScheme,
+            contractTotal: defaultContract,
+            startDate: today,
+            separateMeasurementFee: true,
+            measurementFeeAmount: 10000,
+          })
+        )
       );
       setUseTemplateWorkStages(true);
     }
-  }, [open, editingProject, team, defaultFotLimitPercent]);
+  }, [open, editingProjectId]);
 
-  const numericArea = Math.max(0, Number(areaSqm) || 0);
-  const numericRate = Math.max(0, Number(ratePerSqm) || 0);
+  const numericArea = parseDecimalInput(areaSqm);
+  const numericRate = parseIntegerInput(ratePerSqm);
   const calculatedBaseAmount = Math.round(numericArea * numericRate);
-  const numericContract = Math.max(0, Number(contractAmount) || 0);
-  const numericMeasFee = Math.max(0, Number(measurementFeeAmount) || 0);
+  const numericContract = parseIntegerInput(contractAmount);
+  const numericMeasFee = parseIntegerInput(measurementFeeAmount);
+
+  const hasUnsavedChanges = isDirty || (!editingProject && name.trim().length > 0);
 
   const discountInfo = useMemo(() => {
     const diff = calculatedBaseAmount - numericContract;
@@ -164,19 +263,24 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     const effectiveScheme: Exclude<PaymentSchemeTemplate, 'custom'> =
       params.scheme === '2-stage-50-50' ? '2-stage-50-50' : '3-stage-30-50-20';
     setPaymentStages(
-      buildPaymentStagesForScheme({
-        scheme: effectiveScheme,
-        contractTotal: params.total,
-        startDate: params.date,
-        separateMeasurementFee: params.separateMeas,
-        measurementFeeAmount: params.measFee,
-      })
+      toEditablePaymentStages(
+        buildPaymentStagesForScheme({
+          scheme: effectiveScheme,
+          contractTotal: params.total,
+          startDate: params.date,
+          separateMeasurementFee: params.separateMeas,
+          measurementFeeAmount: params.measFee,
+        })
+      )
     );
   };
 
-  const handleAreaChange = (val: string) => {
+  const handleAreaChange = (rawVal: string) => {
+    const val = sanitizeDecimalInput(rawVal);
     setAreaSqm(val);
-    const nextArea = Math.max(0, Number(val) || 0);
+    setIsDirty(true);
+
+    const nextArea = parseDecimalInput(val);
     const nextCalc = Math.round(nextArea * numericRate);
 
     if (!editingProject) {
@@ -184,11 +288,18 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       const suggestedScheme: PaymentSchemeTemplate =
         nextArea > 0 && nextArea <= 70 ? '2-stage-50-50' : '3-stage-30-50-20';
       const nextScheme =
-        paymentScheme === 'custom' ? paymentScheme : suggestedScheme;
-      if (paymentScheme !== 'custom') setPaymentScheme(nextScheme);
+        paymentScheme === 'custom'
+          ? paymentScheme
+          : nextArea > 0
+          ? suggestedScheme
+          : paymentScheme;
+
+      if (paymentScheme !== 'custom' && nextArea > 0) {
+        setPaymentScheme(nextScheme);
+      }
 
       if (!contractManuallyEdited) {
-        setContractAmount(String(nextCalc));
+        setContractAmount(val === '' ? '' : String(nextCalc));
         recalculateStages({
           scheme: nextScheme,
           total: nextCalc,
@@ -200,12 +311,15 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     }
   };
 
-  const handleRateChange = (val: string) => {
+  const handleRateChange = (rawVal: string) => {
+    const val = sanitizeIntegerInput(rawVal);
     setRatePerSqm(val);
-    const nextRate = Math.max(0, Number(val) || 0);
+    setIsDirty(true);
+
+    const nextRate = parseIntegerInput(val);
     const nextCalc = Math.round(numericArea * nextRate);
     if (!editingProject && !contractManuallyEdited) {
-      setContractAmount(String(nextCalc));
+      setContractAmount(val === '' ? '' : String(nextCalc));
       recalculateStages({
         scheme: paymentScheme,
         total: nextCalc,
@@ -216,10 +330,13 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     }
   };
 
-  const handleContractAmountChange = (val: string) => {
+  const handleContractAmountChange = (rawVal: string) => {
+    const val = sanitizeIntegerInput(rawVal);
     setContractAmount(val);
     setContractManuallyEdited(true);
-    const nextTotal = Math.max(0, Number(val) || 0);
+    setIsDirty(true);
+
+    const nextTotal = parseIntegerInput(val);
     if (!editingProject && paymentScheme !== 'custom') {
       recalculateStages({
         scheme: paymentScheme,
@@ -233,6 +350,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   const handleSelectScheme = (scheme: Exclude<PaymentSchemeTemplate, 'custom'>) => {
     setPaymentScheme(scheme);
+    setIsDirty(true);
     recalculateStages({
       scheme,
       total: numericContract,
@@ -244,6 +362,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   const handleToggleMeasurementFee = (checked: boolean) => {
     setSeparateMeasurementFee(checked);
+    setIsDirty(true);
     if (!editingProject || paymentScheme !== 'custom') {
       recalculateStages({
         scheme: paymentScheme,
@@ -255,9 +374,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     }
   };
 
-  const handleMeasurementFeeChange = (val: string) => {
+  const handleMeasurementFeeChange = (rawVal: string) => {
+    const val = sanitizeIntegerInput(rawVal);
     setMeasurementFeeAmount(val);
-    const nextFee = Math.max(0, Number(val) || 0);
+    setIsDirty(true);
+
+    const nextFee = parseIntegerInput(val);
     if (separateMeasurementFee && (!editingProject || paymentScheme !== 'custom')) {
       recalculateStages({
         scheme: paymentScheme,
@@ -269,15 +391,38 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     }
   };
 
+  const handleRequestClose = () => {
+    if (hasUnsavedChanges) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleConfirmDiscard = () => {
+    setConfirmDiscardOpen(false);
+    setIsDirty(false);
+    onClose();
+  };
+
+  const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    // Prevent accidental closing on mobile when the user has already started entering data
+    if (hasUnsavedChanges) return;
+    onClose();
+  };
+
   if (!open) return null;
 
   const toggleTeamMember = (id: string) => {
+    setIsDirty(true);
     setTeamIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
 
   const addPaymentStage = () => {
+    setIsDirty(true);
     setPaymentStages((prev) => [
       ...prev,
       {
@@ -285,6 +430,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
         order: prev.length + 1,
         title: `Этап ${prev.length + 1}. Новый этап`,
         amount: 0,
+        amountInput: '',
         dueDate: startDate || getTodayIso(),
         isPaid: false,
         paidDate: '',
@@ -292,13 +438,35 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     ]);
   };
 
-  const updatePaymentStage = (id: string, patch: Partial<PaymentStage>) => {
+  const updatePaymentStageField = (
+    id: string,
+    patch: Partial<Pick<EditablePaymentStage, 'title' | 'dueDate'>>
+  ) => {
+    setIsDirty(true);
     setPaymentStages((prev) =>
       prev.map((ps) => (ps.id === id ? { ...ps, ...patch } : ps))
     );
   };
 
+  const updatePaymentStageAmount = (id: string, rawVal: string) => {
+    const cleaned = sanitizeIntegerInput(rawVal);
+    const parsed = parseIntegerInput(cleaned);
+    setIsDirty(true);
+    setPaymentStages((prev) =>
+      prev.map((ps) =>
+        ps.id === id
+          ? {
+              ...ps,
+              amount: parsed,
+              amountInput: cleaned,
+            }
+          : ps
+      )
+    );
+  };
+
   const removePaymentStage = (id: string) => {
+    setIsDirty(true);
     setPaymentStages((prev) =>
       prev
         .filter((ps) => ps.id !== id)
@@ -313,17 +481,19 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       return;
     }
 
-    const parsedArea = Math.max(0, Number(areaSqm) || 0);
-    const parsedRate = Math.max(0, Number(ratePerSqm) || 0);
+    const parsedArea = parseDecimalInput(areaSqm);
+    const parsedRate = parseIntegerInput(ratePerSqm);
     const parsedLimit = Math.min(
       100,
-      Math.max(5, Number(fotLimitPercent) || defaultFotLimitPercent || 45)
+      Math.max(5, parseIntegerInput(fotLimitPercent) || defaultFotLimitPercent || 45)
     );
-    const normalizedStages = paymentStages.map((ps, idx) => ({
-      ...ps,
-      order: idx + 1,
-      amount: Math.max(0, Number(ps.amount) || 0),
-    }));
+    const normalizedStages: PaymentStage[] = paymentStages.map(
+      ({ amountInput: _amountInput, ...ps }, idx) => ({
+        ...ps,
+        order: idx + 1,
+        amount: Math.max(0, Math.round(Number(ps.amount) || 0)),
+      })
+    );
     const finalSum =
       normalizedStages.reduce((acc, s) => acc + s.amount, 0) || numericContract;
 
@@ -361,6 +531,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       workStages,
     };
 
+    setIsDirty(false);
+    setConfirmDiscardOpen(false);
     onSave(project, isNew);
     onClose();
   };
@@ -369,14 +541,18 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   return (
     <div
+      onClick={handleBackdropClick}
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F2936]/40 p-3 backdrop-blur-xs sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="project-modal-title"
     >
-      <div className="bento-card flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden bg-white/95">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bento-card relative flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden bg-white/95"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#DDF0F4] bg-[#F4FBFD] px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#DDF0F4] bg-[#F4FBFD] px-5 py-4 sm:px-6">
           <div>
             <h2
               id="project-modal-title"
@@ -390,7 +566,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="flex h-8 w-8 items-center justify-center rounded-full text-[#4C6D7C] transition-colors hover:bg-white hover:text-[#0F2936]"
             aria-label="Закрыть"
           >
@@ -399,7 +575,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
         </div>
 
         {/* Body */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5">
+        <form onSubmit={handleSubmit} className="overflow-y-auto overscroll-contain px-5 py-5 sm:px-6">
           <div className="space-y-6">
             {error && (
               <div className="rounded-xl border border-[#FDA4AF] bg-[#FFF1F2] px-4 py-2.5 text-xs font-medium text-[#E11D48]">
@@ -419,7 +595,11 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     type="text"
                     required
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      setIsDirty(true);
+                      if (error) setError('');
+                    }}
                     placeholder="Например: ЖК «Лазурный берег» или Офис БЦ Север"
                     className="h-10 w-full rounded-xl border border-[#B5DFE8] bg-white px-3.5 text-sm text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                   />
@@ -431,7 +611,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   <input
                     type="text"
                     value={address}
-                    onChange={(e) => setAddress(e.target.value)}
+                    onChange={(e) => {
+                      setAddress(e.target.value);
+                      setIsDirty(true);
+                    }}
                     placeholder="Город, улица, дом, квартира/офис"
                     className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3.5 text-sm text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                   />
@@ -443,17 +626,23 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   <input
                     type="text"
                     value={clientContact}
-                    onChange={(e) => setClientContact(e.target.value)}
+                    onChange={(e) => {
+                      setClientContact(e.target.value);
+                      setIsDirty(true);
+                    }}
                     placeholder="Телефон, Telegram или WhatsApp"
                     className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3.5 text-sm text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                   />
                 </div>
-                <div className="grid grid-cols-3 gap-3 sm:col-span-2">
+                <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">Статус</label>
                     <select
                       value={status}
-                      onChange={(e) => setStatus(e.target.value as ProjectStatus)}
+                      onChange={(e) => {
+                        setStatus(e.target.value as ProjectStatus);
+                        setIsDirty(true);
+                      }}
                       className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 text-xs font-medium text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                     >
                       {STATUSES.map((st) => (
@@ -470,7 +659,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     <input
                       type="date"
                       value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
+                      onChange={(e) => {
+                        setStartDate(e.target.value);
+                        setIsDirty(true);
+                      }}
                       className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 font-mono text-xs text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                     />
                   </div>
@@ -479,11 +671,14 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                       Лимит ФОТ, %
                     </label>
                     <input
-                      type="number"
-                      min="5"
-                      max="100"
+                      type="text"
+                      inputMode="numeric"
                       value={fotLimitPercent}
-                      onChange={(e) => setFotLimitPercent(e.target.value)}
+                      onChange={(e) => {
+                        setFotLimitPercent(sanitizeIntegerInput(e.target.value));
+                        setIsDirty(true);
+                      }}
+                      placeholder="45"
                       className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 font-mono text-sm tabular-nums text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                     />
                   </div>
@@ -510,7 +705,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   <input
                     type="text"
                     value={proposalUrl}
-                    onChange={(e) => setProposalUrl(e.target.value)}
+                    onChange={(e) => {
+                      setProposalUrl(e.target.value);
+                      setIsDirty(true);
+                    }}
                     placeholder="Google Docs / PDF / Яндекс Диск"
                     className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 text-xs text-[#0F2936] placeholder:text-[#8AAAB8] focus:border-[#0284C9] focus:outline-none"
                   />
@@ -523,7 +721,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   <input
                     type="text"
                     value={measurementUrl}
-                    onChange={(e) => setMeasurementUrl(e.target.value)}
+                    onChange={(e) => {
+                      setMeasurementUrl(e.target.value);
+                      setIsDirty(true);
+                    }}
                     placeholder="PDF / DWG / Диск"
                     className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 text-xs text-[#0F2936] placeholder:text-[#8AAAB8] focus:border-[#0284C9] focus:outline-none"
                   />
@@ -536,7 +737,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   <input
                     type="text"
                     value={folderUrl}
-                    onChange={(e) => setFolderUrl(e.target.value)}
+                    onChange={(e) => {
+                      setFolderUrl(e.target.value);
+                      setIsDirty(true);
+                    }}
                     placeholder="Облачная папка (Диск / Drive)"
                     className="h-10 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 text-xs text-[#0F2936] placeholder:text-[#8AAAB8] focus:border-[#0284C9] focus:outline-none"
                   />
@@ -557,6 +761,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     onClick={() => {
                       setContractAmount(String(calculatedBaseAmount));
                       setContractManuallyEdited(false);
+                      setIsDirty(true);
                       recalculateStages({
                         scheme: paymentScheme,
                         total: calculatedBaseAmount,
@@ -579,11 +784,11 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     Площадь, м² *
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="0.5"
+                    type="text"
+                    inputMode="decimal"
                     value={areaSqm}
                     onChange={(e) => handleAreaChange(e.target.value)}
+                    placeholder="90"
                     className="h-10 w-full rounded-xl border border-[#B5DFE8] bg-white px-3 font-mono text-sm font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                   />
                 </div>
@@ -593,11 +798,11 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     Тариф, ₽ / м²
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="100"
+                    type="text"
+                    inputMode="numeric"
                     value={ratePerSqm}
                     onChange={(e) => handleRateChange(e.target.value)}
+                    placeholder="2500"
                     className="h-10 w-full rounded-xl border border-[#B5DFE8] bg-white px-3 font-mono text-sm font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                   />
                 </div>
@@ -616,11 +821,11 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     Итоговая сумма договора, ₽
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="1000"
+                    type="text"
+                    inputMode="numeric"
                     value={contractAmount}
                     onChange={(e) => handleContractAmountChange(e.target.value)}
+                    placeholder="225000"
                     className="h-10 w-full rounded-xl border-2 border-[#0D9488] bg-white px-3 font-mono text-sm font-bold tabular-nums text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                   />
                 </div>
@@ -663,13 +868,13 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   </label>
 
                   {separateMeasurementFee && (
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex shrink-0 items-center gap-2">
                       <input
-                        type="number"
-                        min="0"
-                        step="1000"
+                        type="text"
+                        inputMode="numeric"
                         value={measurementFeeAmount}
                         onChange={(e) => handleMeasurementFeeChange(e.target.value)}
+                        placeholder="10000"
                         className="h-8 w-28 rounded-xl border border-[#B5DFE8] bg-white px-2.5 font-mono text-xs font-bold tabular-nums text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                       />
                       <span className="font-mono text-xs text-[#4C6D7C]">₽</span>
@@ -728,7 +933,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               {/* Editable Payment Stages List */}
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="font-semibold text-[#0F2936]">Этапы оплаты по КП</span>
                     <span
                       className={`font-mono text-[11px] font-bold tabular-nums ${
@@ -745,15 +950,16 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     {editingProject && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setIsDirty(true);
                           recalculateStages({
                             scheme: paymentScheme,
                             total: numericContract,
                             separateMeas: separateMeasurementFee,
                             measFee: numericMeasFee,
                             date: startDate,
-                          })
-                        }
+                          });
+                        }}
                         className="flex items-center gap-1 text-[11px] font-semibold text-[#4C6D7C] hover:text-[#0284C9]"
                       >
                         <RefreshCw className="h-3 w-3" />
@@ -780,20 +986,19 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                       <input
                         type="text"
                         value={ps.title}
-                        onChange={(e) => updatePaymentStage(ps.id, { title: e.target.value })}
+                        onChange={(e) =>
+                          updatePaymentStageField(ps.id, { title: e.target.value })
+                        }
                         placeholder={`Этап ${idx + 1}`}
                         className="h-9 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 text-xs font-medium text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                       />
                     </div>
                     <div className="sm:col-span-3">
                       <input
-                        type="number"
-                        min="0"
-                        step="1000"
-                        value={ps.amount}
-                        onChange={(e) =>
-                          updatePaymentStage(ps.id, { amount: Number(e.target.value) || 0 })
-                        }
+                        type="text"
+                        inputMode="numeric"
+                        value={ps.amountInput}
+                        onChange={(e) => updatePaymentStageAmount(ps.id, e.target.value)}
                         placeholder="Сумма ₽"
                         className="h-9 w-full rounded-xl border border-[#C5E6EC] bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                       />
@@ -802,7 +1007,9 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                       <input
                         type="date"
                         value={ps.dueDate}
-                        onChange={(e) => updatePaymentStage(ps.id, { dueDate: e.target.value })}
+                        onChange={(e) =>
+                          updatePaymentStageField(ps.id, { dueDate: e.target.value })
+                        }
                         className="h-9 flex-1 rounded-xl border border-[#C5E6EC] bg-white px-2.5 font-mono text-[11px] text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
                       />
                       <button
@@ -858,7 +1065,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   <input
                     type="checkbox"
                     checked={useTemplateWorkStages}
-                    onChange={(e) => setUseTemplateWorkStages(e.target.checked)}
+                    onChange={(e) => {
+                      setUseTemplateWorkStages(e.target.checked);
+                      setIsDirty(true);
+                    }}
                     className="h-4 w-4 accent-[#0D9488]"
                   />
                   <span>
@@ -877,7 +1087,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
           <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-[#DDF0F4] pt-5">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleRequestClose}
               className="min-h-[40px] rounded-full border border-[#B5DFE8] bg-white px-5 py-2 text-xs font-semibold text-[#0F2936] transition-colors hover:border-[#0284C9] hover:text-[#0284C9]"
             >
               Отмена
@@ -890,6 +1100,52 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             </button>
           </div>
         </form>
+
+        {/* In-modal Unsaved Changes Confirmation Overlay */}
+        {confirmDiscardOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-10 flex items-center justify-center bg-[#0F2936]/35 p-4 backdrop-blur-[2px]"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="discard-project-modal-title"
+          >
+            <div className="w-full max-w-sm rounded-3xl border border-[#C5E6EC] bg-white p-5 shadow-xl">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FFFBEB] text-[#F59E0B]">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3
+                    id="discard-project-modal-title"
+                    className="text-sm font-bold text-[#0F2936]"
+                  >
+                    Закрыть без сохранения?
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#4C6D7C]">
+                    В форме есть несохранённые данные проекта. Если закрыть окно сейчас, все изменения будут потеряны.
+                  </p>
+                </div>
+              </div>
+              <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={handleConfirmDiscard}
+                  className="min-h-[38px] rounded-full border border-[#FDA4AF] bg-[#FFF1F2] px-4 py-2 text-xs font-semibold text-[#E11D48] transition-colors hover:bg-[#FFE4E6]"
+                >
+                  Закрыть без сохранения
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscardOpen(false)}
+                  className="btn-pulse min-h-[38px] rounded-full px-4 py-2 text-xs font-semibold"
+                >
+                  Продолжить ввод
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

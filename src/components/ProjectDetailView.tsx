@@ -20,6 +20,7 @@ import {
   PaymentStage,
   Project,
   ProjectStatus,
+  RolePermissions,
   WorkSubStage,
   WorklogEntry,
 } from '../types';
@@ -30,14 +31,17 @@ import {
   getProjectProgress,
   getTodayIso,
 } from '../utils/calculations';
+import { FULL_OWNER_PERMISSIONS } from '../utils/rolesAndBrand';
 import { GanttChart } from './GanttChart';
 import { ProjectAnalytics } from './ProjectAnalytics';
 import { ProjectCostLinesSection } from './ProjectCostLinesSection';
+import { ProjectPlanFactCard } from './ProjectPlanFactCard';
 import { WorklogSection } from './WorklogSection';
 
 interface ProjectDetailViewProps {
   data: AppData;
   project: Project;
+  permissions?: RolePermissions;
   onBack: () => void;
   onUpdateProject: (updated: Project) => void;
   onEditProjectModal: (project: Project) => void;
@@ -63,6 +67,7 @@ function normalizeUrl(url: string): string {
 export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   data,
   project,
+  permissions = FULL_OWNER_PERMISSIONS,
   onBack,
   onUpdateProject,
   onEditProjectModal,
@@ -76,6 +81,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   onUpdateExpense,
   onDeleteExpense,
 }) => {
+  const canEdit = permissions.canEditProjects;
+  const canViewFinances = permissions.canViewProjectFinances;
+
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
   const [stageTitle, setStageTitle] = useState('');
   const [stageAmount, setStageAmount] = useState('');
@@ -198,16 +206,18 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={exportingPdf}
-            onClick={handleExportPdfClick}
-            className="btn-pulse flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
-            title="Экспортировать клиентскую финансовую сводку в PDF"
-          >
-            <FileDown className="h-3.5 w-3.5" strokeWidth={1.6} />
-            {exportingPdf ? 'Формирование PDF...' : 'PDF-отчёт клиенту'}
-          </button>
+          {canViewFinances && (
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={handleExportPdfClick}
+              className="btn-pulse flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
+              title="Экспортировать клиентскую финансовую сводку в PDF"
+            >
+              <FileDown className="h-3.5 w-3.5" strokeWidth={1.6} />
+              {exportingPdf ? 'Формирование PDF...' : 'PDF-отчёт клиенту'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onCopyClientLink(project)}
@@ -217,23 +227,27 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <Link2 className="h-3.5 w-3.5 text-[#0D9488]" strokeWidth={1.6} />
             Скопировать ссылку клиенту
           </button>
-          <button
-            type="button"
-            onClick={() => onEditProjectModal(project)}
-            className="flex h-9 items-center gap-1.5 rounded-full border border-[#0EA5E9]/18 bg-white/90 px-4 text-xs font-medium text-[#0F2936] transition-all hover:border-[#0284C7] hover:bg-[#F0F9FF] hover:text-[#0284C7] whitespace-nowrap"
-          >
-            <Pencil className="h-3.5 w-3.5 text-[#547585]" strokeWidth={1.6} />
-            Редактировать объект
-          </button>
-          <button
-            type="button"
-            onClick={() => onDeleteProject(project)}
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white/90 text-[#547585] transition-colors hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
-            aria-label="Удалить проект"
-            title="Удалить проект"
-          >
-            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
-          </button>
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                onClick={() => onEditProjectModal(project)}
+                className="flex h-9 items-center gap-1.5 rounded-full border border-[#0EA5E9]/18 bg-white/90 px-4 text-xs font-medium text-[#0F2936] transition-all hover:border-[#0284C7] hover:bg-[#F0F9FF] hover:text-[#0284C7] whitespace-nowrap"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[#547585]" strokeWidth={1.6} />
+                Редактировать объект
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeleteProject(project)}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white/90 text-[#547585] transition-colors hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                aria-label="Удалить проект"
+                title="Удалить проект"
+              >
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -248,7 +262,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 <span className="font-mono font-semibold tabular-nums text-[#0F2936]">
                   {project.areaSqm} м²
                 </span>
-                {project.ratePerSqm ? (
+                {canViewFinances && project.ratePerSqm ? (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums text-[#547585]">
@@ -260,8 +274,14 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 <span className="rounded-full border border-[#0D9488]/20 bg-[#F0FDFA]/90 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#0D9488]">
                   Готовность {progress}%
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">Лимит ФОТ {project.fotLimitPercent}%</span>
+                {canViewFinances && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">
+                      Лимит ФОТ {project.fotLimitPercent}%
+                    </span>
+                  </>
+                )}
               </div>
               <h1 className="text-2xl font-semibold tracking-tight text-[#0F2936] sm:text-3xl">
                 {project.name}
@@ -274,7 +294,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     <span>Клиент: {project.clientContact}</span>
                   </>
                 )}
-                {project.ratePerSqm &&
+                {canViewFinances &&
+                  project.ratePerSqm &&
                   project.areaSqm > 0 &&
                   project.ratePerSqm * project.areaSqm > finance.contractTotal && (
                     <>
@@ -302,18 +323,24 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 <label htmlFor="project-status-select" className="text-xs font-medium text-[#4C6D7C] whitespace-nowrap">
                   Статус:
                 </label>
-                <select
-                  id="project-status-select"
-                  value={project.status}
-                  onChange={(e) => handleStatusChange(e.target.value as ProjectStatus)}
-                  className="h-9 rounded-full border border-[#B5DFE8] bg-white px-4 text-xs font-semibold text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
-                >
-                  {STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                {canEdit ? (
+                  <select
+                    id="project-status-select"
+                    value={project.status}
+                    onChange={(e) => handleStatusChange(e.target.value as ProjectStatus)}
+                    className="h-9 rounded-full border border-[#B5DFE8] bg-white px-4 text-xs font-semibold text-[#0F2936] focus:border-[#0284C9] focus:outline-none"
+                  >
+                    {STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="rounded-full border border-[#B5DFE8] bg-[#F4FAFC] px-3.5 py-1.5 text-xs font-semibold text-[#0F2936]">
+                    {project.status}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -333,7 +360,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </span>
                 <ExternalLink className="h-3.5 w-3.5 opacity-70" />
               </a>
-            ) : (
+            ) : canEdit ? (
               <button
                 type="button"
                 onClick={() => onEditProjectModal(project)}
@@ -345,6 +372,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </span>
                 <Plus className="h-3.5 w-3.5" />
               </button>
+            ) : (
+              <div className="flex min-h-[44px] items-center rounded-2xl border border-[#E6F4F7] bg-[#F8FCFD] px-4 py-2.5 text-xs text-[#8AAAB8]">
+                Ссылка на КП не добавлена
+              </div>
             )}
 
             {project.links.measurementUrl ? (
@@ -360,7 +391,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </span>
                 <ExternalLink className="h-3.5 w-3.5 opacity-70" />
               </a>
-            ) : (
+            ) : canEdit ? (
               <button
                 type="button"
                 onClick={() => onEditProjectModal(project)}
@@ -372,6 +403,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </span>
                 <Plus className="h-3.5 w-3.5" />
               </button>
+            ) : (
+              <div className="flex min-h-[44px] items-center rounded-2xl border border-[#E6F4F7] bg-[#F8FCFD] px-4 py-2.5 text-xs text-[#8AAAB8]">
+                Обмерный план не добавлен
+              </div>
             )}
 
             {project.links.folderUrl ? (
@@ -387,7 +422,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </span>
                 <ExternalLink className="h-3.5 w-3.5 opacity-70" />
               </a>
-            ) : (
+            ) : canEdit ? (
               <button
                 type="button"
                 onClick={() => onEditProjectModal(project)}
@@ -399,12 +434,17 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </span>
                 <Plus className="h-3.5 w-3.5" />
               </button>
+            ) : (
+              <div className="flex min-h-[44px] items-center rounded-2xl border border-[#E6F4F7] bg-[#F8FCFD] px-4 py-2.5 text-xs text-[#8AAAB8]">
+                Папка материалов не добавлена
+              </div>
             )}
           </div>
         </div>
       </section>
 
-      {/* Block 2: Payment Schedule by KP with Unified Light Pastel Balance Block */}
+      {/* Block 2: Payment Schedule by KP (STRICTLY HIDDEN IF !canViewProjectFinances) */}
+      {canViewFinances && (
       <section aria-label="Финансы по КП" className="bento-card overflow-hidden">
         <div className="flex flex-col justify-between gap-4 border-b border-[#0EA5E9]/14 px-6 py-4 sm:flex-row sm:items-center">
           <div>
@@ -413,14 +453,16 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               Финансы по КП · Этапы оплаты
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={startAddStage}
-            className="flex h-9 items-center gap-1.5 self-start rounded-full border border-[#0EA5E9]/18 bg-white/90 px-4 text-xs font-medium text-[#0F2936] transition-all hover:border-[#0284C7] hover:bg-[#F0F9FF] hover:text-[#0284C7] sm:self-auto whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5 text-[#0D9488]" strokeWidth={1.6} />
-            Этап оплаты
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={startAddStage}
+              className="flex h-9 items-center gap-1.5 self-start rounded-full border border-[#0EA5E9]/18 bg-white/90 px-4 text-xs font-medium text-[#0F2936] transition-all hover:border-[#0284C7] hover:bg-[#F0F9FF] hover:text-[#0284C7] sm:self-auto whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#0D9488]" strokeWidth={1.6} />
+              Этап оплаты
+            </button>
+          )}
         </div>
 
         {/* Summary Strip with Unified Light Pastel-Teal Balance Tile */}
@@ -459,7 +501,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 finance.netBalanceFromPaid < 0 ? 'text-[#9F1239]' : 'text-[#0F6E6E]'
               }`}
             >
-              Текущее сальдо объекта
+              Оперативное сальдо (к оплате сейчас)
             </div>
             <div
               className={`mt-1 font-mono text-lg font-semibold tabular-nums ${
@@ -468,6 +510,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             >
               {finance.netBalanceFromPaid >= 0 ? '+' : ''}
               {formatCurrency(finance.netBalanceFromPaid)}
+            </div>
+            <div className="mt-0.5 font-mono text-[10px] tabular-nums text-[#547585]">
+              Факт в кассе: {finance.actualCashBalance >= 0 ? '+' : ''}
+              {formatCurrency(finance.actualCashBalance)}
             </div>
           </div>
         </div>
@@ -597,11 +643,16 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                         )}
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap">
-                        <label className="inline-flex cursor-pointer items-center gap-2">
+                        <label
+                          className={`inline-flex items-center gap-2 ${
+                            canEdit ? 'cursor-pointer' : 'cursor-default'
+                          }`}
+                        >
                           <input
                             type="checkbox"
+                            disabled={!canEdit}
                             checked={ps.isPaid}
-                            onChange={() => handleTogglePayment(ps.id)}
+                            onChange={() => canEdit && handleTogglePayment(ps.id)}
                             className="h-4 w-4 accent-[#0D9488]"
                           />
                           <span
@@ -617,35 +668,43 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       </td>
                       <td className="px-4 py-3.5">
                         {ps.isPaid ? (
-                          <input
-                            type="date"
-                            value={ps.paidDate}
-                            onChange={(e) => handlePaidDateChange(ps.id, e.target.value)}
-                            className="h-8 rounded-lg border border-[#0EA5E9]/20 bg-white px-2.5 font-mono text-[11px] text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                          />
+                          canEdit ? (
+                            <input
+                              type="date"
+                              value={ps.paidDate}
+                              onChange={(e) => handlePaidDateChange(ps.id, e.target.value)}
+                              className="h-8 rounded-lg border border-[#0EA5E9]/20 bg-white px-2.5 font-mono text-[11px] text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                            />
+                          ) : (
+                            <span className="font-mono text-[11px] text-[#0F2936]">
+                              {formatDate(ps.paidDate)}
+                            </span>
+                          )
                         ) : (
                           <span className="text-[#8AAAB8]">—</span>
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => startEditStage(ps)}
-                            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] transition-colors hover:border-[#0284C7] hover:text-[#0284C7]"
-                            aria-label="Редактировать этап"
-                          >
-                            <Pencil className="h-3 w-3" strokeWidth={1.6} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deletePaymentStage(ps.id)}
-                            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] transition-colors hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
-                            aria-label="Удалить этап"
-                          >
-                            <Trash2 className="h-3 w-3" strokeWidth={1.6} />
-                          </button>
-                        </div>
+                        {canEdit && (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditStage(ps)}
+                              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] transition-colors hover:border-[#0284C7] hover:text-[#0284C7]"
+                              aria-label="Редактировать этап"
+                            >
+                              <Pencil className="h-3 w-3" strokeWidth={1.6} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deletePaymentStage(ps.id)}
+                              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] transition-colors hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                              aria-label="Удалить этап"
+                            >
+                              <Trash2 className="h-3 w-3" strokeWidth={1.6} />
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -655,52 +714,70 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </table>
         </div>
       </section>
+      )}
 
-      {/* Block 3: Team, Multi-Role Cost Lines, Salaried Allocation & Margin Traffic Light */}
-      <ProjectCostLinesSection
-        project={project}
-        team={data.team}
-        finance={finance}
-        onUpdateProject={onUpdateProject}
-      />
+      {/* Block 2.5 & 3: Plan-Fact Matrix, FOT 45% & Team Cost Lines (ONLY IF canViewProjectFinances) */}
+      {canViewFinances && (
+        <>
+          <ProjectPlanFactCard project={project} finance={finance} />
+
+          <ProjectCostLinesSection
+            project={project}
+            allProjects={data.projects}
+            team={data.team}
+            finance={finance}
+            onUpdateProject={onUpdateProject}
+          />
+        </>
+      )}
 
       {/* Block 4: Interactive Gantt Chart */}
       <GanttChart
         project={project}
         team={data.team}
+        readOnly={!canEdit}
         onUpdateWorkStages={handleUpdateWorkStages}
       />
 
-      {/* Block 5: Analytics & Two Charts */}
-      <ProjectAnalytics
-        project={project}
-        finance={finance}
-        defaultFotLimitPercent={data.settings.defaultFotLimitPercent}
-        onUpdateProject={onUpdateProject}
-      />
+      {/* Block 5: Analytics & Two Charts (ONLY IF canViewProjectFinances) */}
+      {canViewFinances && (
+        <ProjectAnalytics
+          project={project}
+          finance={finance}
+          defaultFotLimitPercent={data.settings.defaultFotLimitPercent}
+          onUpdateProject={onUpdateProject}
+        />
+      )}
 
       {/* Block 6: Project Worklog & Direct Expenses */}
-      <div className="space-y-3 border-t border-[#C5E6EC] pt-6">
-        <div>
-          <div className="text-[11px] font-medium text-[#4C6D7C]">Первичные данные</div>
-          <h2 className="mt-0.5 text-lg font-bold tracking-tight text-[#0F2936]">
-            Журнал выработки и прямых расходов объекта
-          </h2>
-          <p className="mt-0.5 text-xs text-[#4C6D7C]">
-            Записи выработки автоматически обновляют распределение окладов и графики бюджета выше
-          </p>
+      {(canEdit || canViewFinances) && (
+        <div className="space-y-3 border-t border-[#C5E6EC] pt-6">
+          <div>
+            <div className="text-[11px] font-medium text-[#4C6D7C]">Первичные данные</div>
+            <h2 className="mt-0.5 text-lg font-bold tracking-tight text-[#0F2936]">
+              {canViewFinances
+                ? 'Журнал выработки и прямых расходов объекта'
+                : 'Журнал выработки по объекту'}
+            </h2>
+            <p className="mt-0.5 text-xs text-[#4C6D7C]">
+              {canViewFinances
+                ? 'Записи выработки автоматически обновляют распределение окладов и графики бюджета выше'
+                : 'Учёт отработанных м² и часов по этапам объекта'}
+            </p>
+          </div>
+          <WorklogSection
+            data={data}
+            fixedProjectId={project.id}
+            permissions={permissions}
+            onAddWorklog={onAddWorklog}
+            onUpdateWorklog={onUpdateWorklog}
+            onDeleteWorklog={onDeleteWorklog}
+            onAddExpense={onAddExpense}
+            onUpdateExpense={onUpdateExpense}
+            onDeleteExpense={onDeleteExpense}
+          />
         </div>
-        <WorklogSection
-          data={data}
-          fixedProjectId={project.id}
-          onAddWorklog={onAddWorklog}
-          onUpdateWorklog={onUpdateWorklog}
-          onDeleteWorklog={onDeleteWorklog}
-          onAddExpense={onAddExpense}
-          onUpdateExpense={onUpdateExpense}
-          onDeleteExpense={onDeleteExpense}
-        />
-      </div>
+      )}
     </div>
   );
 };

@@ -21,8 +21,32 @@ export interface ProposalTariffPreset {
   subtitle: string;
   defaultWorkingDays3: [number, number, number];
   defaultWorkingDays2: [number, number];
-  deliverables: string[];
+  deliverables3Stage: string[];
+  deliverables2Stage: string[];
 }
+
+export const DEFAULT_OUTSIDE_PROJECT_ITEMS: string[] = [
+  'Инженерные проекты (отопление, вентиляция, кондиционирование, слаботочные сети, электропроект)',
+  'Согласование перепланировки в контролирующих органах и БТИ',
+  'Авторский надзор и комплектация объекта (оформляются отдельным соглашением по желанию Заказчика)',
+  'Выезд на замеры за пределами города оплачивается отдельно по согласованию',
+];
+
+export const DEFAULT_WHATS_MORE_ITEMS: string[] = [
+  'Чёткая фиксация этапов и промежуточных согласований в рабочем чате с дизайнером',
+  'Техническая поддержка прораба и ответы на вопросы по чертежам на старте ремонта',
+  'Возможность подключить авторский надзор и комплектацию по завершении проектной части',
+];
+
+export const DEFAULT_BONUS_TEXT =
+  'Партнёрские скидки от проверенных салонов отделочных материалов, освещения и мебели + выездная консультация дизайнера при подборе базовых отделок.';
+
+export const DEFAULT_HANDOVER_ITEMS: string[] = [
+  'Печатный проектный альбом формата А3 в 2-х экземплярах (для Заказчика и строительной бригады)',
+  'Полный комплект рабочих чертежей: планировка, демонтаж/монтаж, электрика, свет, сантехника, развёртки стен',
+  'Ведомости отделочных материалов, освещения, сантехники и мебели с артикулами и объёмами',
+  'Фотореалистичные 3D-визуализации всех проектируемых помещений + электронная версия PDF',
+];
 
 export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> = {
   planning: {
@@ -31,14 +55,19 @@ export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> =
     shortTitle: 'Планировка',
     defaultRatePerSqm: 1200,
     subtitle: 'Обмеры, 3 варианта планировки, план демонтажа/монтажа, расстановка мебели',
-    defaultWorkingDays3: [5, 7, 5],
-    defaultWorkingDays2: [8, 7],
-    deliverables: [
+    defaultWorkingDays3: [10, 14, 6],
+    defaultWorkingDays2: [15, 15],
+    deliverables3Stage: [
       'Выезд на объект, лазерные обмеры помещений и фотофиксация',
       'Обмерный план с привязкой инженерных коммуникаций',
-      'Разработка 3 вариантов планировочного решения с зонированием',
+      'Разработка 3 вариантов планировочного решения с эргономическим зонированием',
       'Итоговый утверждённый план расстановки мебели и оборудования',
-      'План демонтажа и монтажа перегородок с размерами',
+      'План демонтажа и монтажа перегородок с точными размерами',
+    ],
+    deliverables2Stage: [
+      'Выезд, лазерные обмеры и составление обмерного плана',
+      'Разработка планировочных вариантов и утверждение финальной расстановки мебели',
+      'План демонтажа и монтажа перегородок с привязкой инженерных узлов',
     ],
   },
   working: {
@@ -47,14 +76,19 @@ export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> =
     shortTitle: 'Чертежи',
     defaultRatePerSqm: 2200,
     subtitle: 'Планировка + полный альбом рабочих чертежей для строителей',
-    defaultWorkingDays3: [10, 16, 10],
-    defaultWorkingDays2: [14, 18],
-    deliverables: [
-      'Полный состав пакета «Планировочное решение» (обмеры, 3 варианта, демонтаж/монтаж)',
+    defaultWorkingDays3: [10, 18, 12],
+    defaultWorkingDays2: [15, 15],
+    deliverables3Stage: [
+      'Обмерный план, ТЗ и утверждённое планировочное решение (демонтаж / монтаж / мебель)',
       'Планы полов, тёплых полов, потолков, разрезы и узлы примыканий',
       'Планы электрики: розетки, электровыводы, освещение и сценарии выключателей',
       'План сантехнических привязок и развёртки стен всех помещений',
-      'Ведомость отделочных площадей и комплект чертежей для строительной бригады',
+      'Ведомость отделочных площадей и полный альбом рабочих чертежей для стройки',
+    ],
+    deliverables2Stage: [
+      'Обмерный план, планировочное решение и расстановка мебели',
+      'Планы демонтажа, монтажа, полов, потолков, электрики и сантехнических привязок',
+      'Развёртки стен и ведомость отделочных площадей для строительной бригады',
     ],
   },
   full: {
@@ -62,16 +96,21 @@ export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> =
     title: 'Полный дизайн-проект',
     shortTitle: 'Полный проект',
     defaultRatePerSqm: 3500,
-    subtitle: 'Планировка + 3D-визуализация всех помещений + чертежи + ведомость материалов',
-    defaultWorkingDays3: [12, 22, 16],
-    defaultWorkingDays2: [20, 25],
-    deliverables: [
-      'Лазерные обмеры, подробное ТЗ и 3 варианта планировочного решения',
-      'Концептуальные мудборды, подбор палитры и стилевой концепции',
+    subtitle: 'Планировка + 3D-визуализация всех помещений + чертежи + ведомости',
+    defaultWorkingDays3: [10, 22, 13],
+    defaultWorkingDays2: [15, 15],
+    deliverables3Stage: [
+      'Лазерные обмеры, подробное ТЗ и разработка планировочного решения',
+      'Стилевая концепция, цветовая палитра и подбор отделочных материалов',
       'Фотореалистичная 3D-визуализация всех проектируемых помещений',
-      'Полный альбом рабочих чертежей для строительной бригады',
+      'Полный альбом рабочих чертежей (электрика, свет, сантехника, развёртки, узлы)',
       'Ведомость отделочных материалов, освещения, сантехники и мебели',
-      'Подготовка и выдача печатного альбома А3 + PDF-комплекта',
+    ],
+    deliverables2Stage: [
+      'Обмерный план, ТЗ и утверждённое планировочное решение с расстановкой мебели',
+      'Концепция интерьера и 3D-визуализация основных помещений',
+      'Рабочий альбом чертежей для строительной бригады (планы, электрика, свет, развёртки)',
+      'Ведомость отделочных материалов, мебели и освещения',
     ],
   },
 };
@@ -101,7 +140,7 @@ export function createDefaultExtraOptions(): ProposalExtraOption[] {
     {
       id: 'opt_lighting',
       title: 'Светотехнический расчёт',
-      description: 'Расчёт уровня освещённости (люкс) и подбор светового оборудования под сценарии',
+      description: 'Расчёт освещённости (люкс) и подбор светового оборудования под сценарии',
       price: 18000,
       enabled: false,
     },
@@ -113,6 +152,30 @@ export function createDefaultExtraOptions(): ProposalExtraOption[] {
       enabled: false,
     },
   ];
+}
+
+export function getDefaultDeliverablesForTemplate(
+  tariffKey: ProposalTariffKey,
+  template: ProposalPaymentTemplate
+): string[] {
+  const preset = PROPOSAL_TARIFFS[tariffKey] || PROPOSAL_TARIFFS.full;
+  return template === '2-stage-50-50'
+    ? [...preset.deliverables2Stage]
+    : [...preset.deliverables3Stage];
+}
+
+export function getDefaultDurationLabel(template: ProposalPaymentTemplate): string {
+  return template === '2-stage-50-50' ? '30 рабочих дней' : '30–50 рабочих дней';
+}
+
+export function getDefaultStageDays(
+  tariffKey: ProposalTariffKey,
+  template: ProposalPaymentTemplate
+): number[] {
+  const preset = PROPOSAL_TARIFFS[tariffKey] || PROPOSAL_TARIFFS.full;
+  return template === '2-stage-50-50'
+    ? [...preset.defaultWorkingDays2]
+    : [...preset.defaultWorkingDays3];
 }
 
 export interface CalculatedPaymentStage {
@@ -142,26 +205,25 @@ export interface ProposalFinancialBreakdown {
   stages: CalculatedPaymentStage[];
   totalPayableStages: number;
   totalWorkingDays: number;
-  validUntilDate: string;
 }
 
-function addCalendarDays(isoDate: string, days: number): string {
-  const base = isoDate ? new Date(`${isoDate}T00:00:00`) : new Date();
-  if (Number.isNaN(base.getTime())) return getTodayIso();
-  base.setDate(base.getDate() + Math.max(0, Math.round(days)));
-  return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(
-    base.getDate()
-  ).padStart(2, '0')}`;
-}
-
-export function getDefaultStageDays(
-  tariffKey: ProposalTariffKey,
-  template: ProposalPaymentTemplate
-): number[] {
-  const preset = PROPOSAL_TARIFFS[tariffKey] || PROPOSAL_TARIFFS.full;
-  return template === '2-stage-50-50'
-    ? [...preset.defaultWorkingDays2]
-    : [...preset.defaultWorkingDays3];
+export interface RecommendedDiscountAnalysis {
+  fotLimitPercent: number;
+  estimatedFotCost: number;
+  estimatedOverheadCost: number;
+  isFotAutoEstimated: boolean;
+  currentFotPercent: number;
+  currentMarginAmount: number;
+  currentMarginPercent: number;
+  isCurrentOverFotLimit: boolean;
+  maxSafeDiscountRub: number;
+  maxSafeDiscountPercent: number;
+  recommendedDiscountRub: number;
+  recommendedDiscountPercent: number;
+  resultingContractAtRecommended: number;
+  resultingFotPercentAtRecommended: number;
+  resultingMarginAmountAtRecommended: number;
+  resultingMarginPercentAtRecommended: number;
 }
 
 export function calculateProposalFinancials(
@@ -180,25 +242,30 @@ export function calculateProposalFinancials(
   const subtotalBeforeDiscount = baseDesignTotal + extrasTotal;
 
   const rawDiscount = Math.max(0, Number(proposal.discountValue) || 0);
-  const discountAmount =
+  const discountAmount = Math.max(
+    0,
     proposal.discountType === 'percent'
       ? Math.round(subtotalBeforeDiscount * (Math.min(100, rawDiscount) / 100))
-      : Math.min(subtotalBeforeDiscount, Math.round(rawDiscount));
+      : Math.min(subtotalBeforeDiscount, Math.round(rawDiscount))
+  );
 
   const finalTotal = Math.max(0, subtotalBeforeDiscount - discountAmount);
   const discountEffectivePercent =
-    subtotalBeforeDiscount > 0 ? (discountAmount / subtotalBeforeDiscount) * 100 : 0;
+    subtotalBeforeDiscount > 0 ? Math.max(0, (discountAmount / subtotalBeforeDiscount) * 100) : 0;
   const effectiveRatePerSqm = safeAreaSqm > 0 ? Math.round(finalTotal / safeAreaSqm) : 0;
 
-  const requestedAdvance = proposal.deductMeasurementAdvance
-    ? Math.max(0, Math.round(Number(proposal.measurementAdvanceAmount) || 0))
-    : 0;
+  // Measurement advance 10 000 ₽ option applies strictly to 3-stage template (or when enabled)
+  const advanceAllowed = proposal.paymentTemplate === '3-stage-30-50-20';
+  const requestedAdvance =
+    advanceAllowed && proposal.deductMeasurementAdvance
+      ? Math.max(0, Math.round(Number(proposal.measurementAdvanceAmount) || 0))
+      : 0;
   const measurementAdvance = Math.min(finalTotal, requestedAdvance);
 
   const defaultDays = getDefaultStageDays(proposal.tariffKey, proposal.paymentTemplate);
   const getDays = (idx: number) => {
     const val = Number(proposal.stageWorkingDays?.[idx]);
-    return Number.isFinite(val) && val > 0 ? Math.round(val) : defaultDays[idx] || 10;
+    return Number.isFinite(val) && val > 0 ? Math.round(val) : defaultDays[idx] || 15;
   };
 
   let rawStages: Array<{
@@ -215,14 +282,14 @@ export function calculateProposalFinancials(
     rawStages = [
       {
         order: 1,
-        title: 'Этап 1. Старт проекта, планировка и концепция',
+        title: '1 этап (50%) — старт проекта, планировочное решение и концепция',
         sharePercent: 50,
         workingDays: getDays(0),
         rawAmount: s1,
       },
       {
         order: 2,
-        title: 'Этап 2. Визуализация, рабочие чертежи и выдача альбома',
+        title: '2 этап (50%) — визуализация, рабочие чертежи и выдача альбома',
         sharePercent: 50,
         workingDays: getDays(1),
         rawAmount: s2,
@@ -235,21 +302,21 @@ export function calculateProposalFinancials(
     rawStages = [
       {
         order: 1,
-        title: 'Этап 1. Планировочное решение и концепция',
+        title: '1 этап (30%) — обмеры, планировочное решение и концепция',
         sharePercent: 30,
         workingDays: getDays(0),
         rawAmount: s1,
       },
       {
         order: 2,
-        title: 'Этап 2. 3D-визуализация и согласование материалов',
+        title: '2 этап (50%) — 3D-визуализация и согласование материалов',
         sharePercent: 50,
         workingDays: getDays(1),
         rawAmount: s2,
       },
       {
         order: 3,
-        title: 'Этап 3. Альбом рабочих чертежей и ведомость',
+        title: '3 этап (20%) — альбом рабочих чертежей, ведомости и выдача',
         sharePercent: 20,
         workingDays: getDays(2),
         rawAmount: s3,
@@ -257,7 +324,6 @@ export function calculateProposalFinancials(
     ];
   }
 
-  // Apply measurement advance deduction starting from Stage 1, with strict >= 0 protection
   let remainingAdvanceToDeduct = measurementAdvance;
   let advanceOverflowApplied = false;
 
@@ -279,17 +345,13 @@ export function calculateProposalFinancials(
       payableAmount,
       note:
         deducted > 0
-          ? `С учётом вычета аванса за замеры (−${deducted.toLocaleString('ru-RU')} ₽)`
+          ? `С вычетом аванса за выезд/замеры (−${deducted.toLocaleString('ru-RU')} ₽)`
           : undefined,
     };
   });
 
   const totalPayableStages = stages.reduce((acc, s) => acc + s.payableAmount, 0);
   const totalWorkingDays = stages.reduce((acc, s) => acc + s.workingDays, 0);
-  const validUntilDate = addCalendarDays(
-    proposal.createdAt || getTodayIso(),
-    Math.max(1, Number(proposal.validityDays) || 14)
-  );
 
   return {
     safeAreaSqm,
@@ -307,7 +369,97 @@ export function calculateProposalFinancials(
     stages,
     totalPayableStages,
     totalWorkingDays,
-    validUntilDate,
+  };
+}
+
+/**
+ * Calculates «Рекомендуемая скидка» strictly inside the Proposal Builder,
+ * respecting the studio 45% FOT cap and accounting for how FOT share rises
+ * as contract price decreases:
+ *   FOT_share(D) = F / (B - D) <= 0.45  =>  D_max_fot = Math.max(0, B - F / 0.45)
+ * Also guards target studio margin (>= 45% after FOT + ~4% print/logistics overhead)
+ * with strict Math.max(0, ...) protection everywhere.
+ */
+export function calculateRecommendedDiscount(
+  proposal: CommercialProposal,
+  fotLimitPercentInput = 45
+): RecommendedDiscountAnalysis {
+  const fin = calculateProposalFinancials(proposal);
+  const B = Math.max(0, fin.subtotalBeforeDiscount);
+  const fotLimitPercent = Math.max(10, Math.min(90, Number(fotLimitPercentInput) || 45));
+  const fotLimitRatio = fotLimitPercent / 100;
+
+  // Production FOT estimate: custom override if specified, else realistic 34% studio production norm
+  const customFot = Number(proposal.estimatedFotCost);
+  const isFotAutoEstimated = !(Number.isFinite(customFot) && customFot > 0);
+  const estimatedFotCost = isFotAutoEstimated
+    ? Math.max(0, Math.round(B * 0.34))
+    : Math.max(0, Math.round(customFot));
+
+  // Printing 2 albums A3 + logistics overhead (~4% of base subtotal, min 5 000 ₽ when B > 0)
+  const estimatedOverheadCost = B > 0 ? Math.max(5000, Math.round(B * 0.04)) : 0;
+
+  const currentContract = Math.max(0, fin.finalTotal);
+  const currentFotPercent = currentContract > 0 ? (estimatedFotCost / currentContract) * 100 : 0;
+  const currentMarginAmount = currentContract - estimatedFotCost - estimatedOverheadCost;
+  const currentMarginPercent =
+    currentContract > 0 ? (currentMarginAmount / currentContract) * 100 : 0;
+  const isCurrentOverFotLimit = currentContract > 0 && currentFotPercent > fotLimitPercent;
+
+  // Floor contract required to keep FOT <= fotLimitPercent (default 45%)
+  const minContractForFot = fotLimitRatio > 0 ? estimatedFotCost / fotLimitRatio : B;
+  const maxDiscountByFot = Math.max(0, Math.floor(B - minContractForFot));
+
+  // Floor contract required to preserve healthy >= 45% margin after FOT & print/logistics
+  const targetMarginFloor = 0.45;
+  const minContractForMargin = (estimatedFotCost + estimatedOverheadCost) / (1 - targetMarginFloor);
+  const maxDiscountByMargin = Math.max(0, Math.floor(B - minContractForMargin));
+
+  const maxSafeDiscountRub = Math.max(0, Math.min(maxDiscountByFot, maxDiscountByMargin));
+  const maxSafeDiscountPercent =
+    B > 0 ? Math.max(0, Math.floor((maxSafeDiscountRub / B) * 1000) / 10) : 0;
+
+  // Comfortable recommended discount (~75% of max safe ceiling, cleanly rounded)
+  const rawRecommended = Math.max(0, maxSafeDiscountRub * 0.75);
+  const recommendedDiscountRub =
+    rawRecommended >= 2000
+      ? Math.max(0, Math.floor(rawRecommended / 1000) * 1000)
+      : Math.max(0, Math.round(rawRecommended));
+
+  const recommendedDiscountPercent =
+    B > 0 ? Math.max(0, Math.floor((recommendedDiscountRub / B) * 100)) : 0;
+
+  const resultingContractAtRecommended = Math.max(0, B - recommendedDiscountRub);
+  const resultingFotPercentAtRecommended =
+    resultingContractAtRecommended > 0
+      ? (estimatedFotCost / resultingContractAtRecommended) * 100
+      : 0;
+  const resultingMarginAmountAtRecommended = Math.max(
+    0,
+    resultingContractAtRecommended - estimatedFotCost - estimatedOverheadCost
+  );
+  const resultingMarginPercentAtRecommended =
+    resultingContractAtRecommended > 0
+      ? (resultingMarginAmountAtRecommended / resultingContractAtRecommended) * 100
+      : 0;
+
+  return {
+    fotLimitPercent,
+    estimatedFotCost,
+    estimatedOverheadCost,
+    isFotAutoEstimated,
+    currentFotPercent,
+    currentMarginAmount,
+    currentMarginPercent,
+    isCurrentOverFotLimit,
+    maxSafeDiscountRub,
+    maxSafeDiscountPercent,
+    recommendedDiscountRub,
+    recommendedDiscountPercent,
+    resultingContractAtRecommended,
+    resultingFotPercentAtRecommended,
+    resultingMarginAmountAtRecommended,
+    resultingMarginPercentAtRecommended,
   };
 }
 
@@ -327,7 +479,10 @@ export function generateNextProposalNumber(existing: CommercialProposal[]): stri
   return `${prefix}${String(maxNum + 1).padStart(2, '0')}`;
 }
 
-export function createNewProposalDraft(existing: CommercialProposal[] = []): CommercialProposal {
+export function createNewProposalDraft(
+  existing: CommercialProposal[] = [],
+  studioName?: string
+): CommercialProposal {
   const today = getTodayIso();
   const preset = PROPOSAL_TARIFFS.full;
   return {
@@ -338,14 +493,14 @@ export function createNewProposalDraft(existing: CommercialProposal[] = []): Com
     status: 'Черновик',
     clientName: '',
     clientContact: '',
-    city: 'Симферополь',
+    city: '',
     objectName: '',
     objectType: 'Жилой интерьер',
     areaSqm: 78,
     measurementLink: '',
     tariffKey: 'full',
     ratePerSqm: preset.defaultRatePerSqm,
-    deliverables: [...preset.deliverables],
+    deliverables: [...preset.deliverables3Stage],
     discountType: 'percent',
     discountValue: 0,
     extraOptions: createDefaultExtraOptions(),
@@ -353,18 +508,21 @@ export function createNewProposalDraft(existing: CommercialProposal[] = []): Com
     measurementAdvanceAmount: 10000,
     paymentTemplate: '3-stage-30-50-20',
     stageWorkingDays: [...preset.defaultWorkingDays3],
-    revisionRounds: 2,
-    albumFormat: 'Печатный альбом формата А3 (2 экз.) + электронная версия PDF',
-    validityDays: 14,
-    studioPhone: '+7 (978) 840-12-40',
-    studioEmail: 'hello@studiopulse.ru',
-    directorName: 'Руководитель студии «Студия Пульс»',
+    durationLabel: getDefaultDurationLabel('3-stage-30-50-20'),
+    outsideProjectItems: [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
+    whatsMoreItems: [...DEFAULT_WHATS_MORE_ITEMS],
+    bonusText: DEFAULT_BONUS_TEXT,
+    handoverItems: [...DEFAULT_HANDOVER_ITEMS],
+    albumFormat: DEFAULT_HANDOVER_ITEMS[0],
+    studioPhone: '',
+    studioEmail: '',
+    directorName: (studioName || '').trim(),
     extraNotes:
       'Сроки указаны в рабочих днях без учёта времени согласования этапов со стороны Заказчика.',
   };
 }
 
-export function createSampleProposal(): CommercialProposal {
+export function createSampleProposal(studioName?: string): CommercialProposal {
   const today = getTodayIso();
   const preset = PROPOSAL_TARIFFS.full;
   return {
@@ -374,15 +532,15 @@ export function createSampleProposal(): CommercialProposal {
     updatedAt: new Date().toISOString(),
     status: 'Отправлено клиенту',
     clientName: 'Анна Соколова',
-    clientContact: '+7 (978) 512-34-89 · Telegram',
-    city: 'Симферополь',
+    clientContact: '+7 (900) 512-34-89 · Telegram',
+    city: 'Москва',
     objectName: 'ЖК Аура, 3-комн. квартира',
     objectType: 'Жилой интерьер',
     areaSqm: 86,
     measurementLink: '',
     tariffKey: 'full',
     ratePerSqm: preset.defaultRatePerSqm,
-    deliverables: [...preset.deliverables],
+    deliverables: [...preset.deliverables3Stage],
     discountType: 'percent',
     discountValue: 5,
     extraOptions: createDefaultExtraOptions().map((opt) =>
@@ -392,12 +550,15 @@ export function createSampleProposal(): CommercialProposal {
     measurementAdvanceAmount: 10000,
     paymentTemplate: '3-stage-30-50-20',
     stageWorkingDays: [...preset.defaultWorkingDays3],
-    revisionRounds: 2,
-    albumFormat: 'Печатный альбом формата А3 (2 экз.) + электронная версия PDF',
-    validityDays: 14,
-    studioPhone: '+7 (978) 840-12-40',
-    studioEmail: 'hello@studiopulse.ru',
-    directorName: 'Руководитель студии «Студия Пульс»',
+    durationLabel: getDefaultDurationLabel('3-stage-30-50-20'),
+    outsideProjectItems: [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
+    whatsMoreItems: [...DEFAULT_WHATS_MORE_ITEMS],
+    bonusText: DEFAULT_BONUS_TEXT,
+    handoverItems: [...DEFAULT_HANDOVER_ITEMS],
+    albumFormat: DEFAULT_HANDOVER_ITEMS[0],
+    studioPhone: '+7 (900) 000-00-00',
+    studioEmail: 'hello@yourstudio.ru',
+    directorName: (studioName || '').trim() || 'Пульс Студии',
     extraNotes:
       'Аванс за выезд и лазерные обмеры (10 000 ₽) полностью засчитывается в счёт первого этапа при подписании договора.',
   };
@@ -424,7 +585,10 @@ export function convertProposalToProject(
     .filter(Boolean)
     .join(' · ');
 
-  const hasAdvance = proposal.deductMeasurementAdvance && fin.measurementAdvance > 0;
+  const hasAdvance =
+    proposal.paymentTemplate === '3-stage-30-50-20' &&
+    proposal.deductMeasurementAdvance &&
+    fin.measurementAdvance > 0;
 
   const paymentStages = buildPaymentStagesForScheme({
     scheme: proposal.paymentTemplate,
@@ -434,7 +598,6 @@ export function convertProposalToProject(
     measurementFeeAmount: fin.measurementAdvance,
   });
 
-  // If measurement advance was deducted, mark leading "Замеры" row as already paid
   if (hasAdvance && paymentStages.length > 0 && paymentStages[0].title === 'Замеры') {
     paymentStages[0] = {
       ...paymentStages[0],

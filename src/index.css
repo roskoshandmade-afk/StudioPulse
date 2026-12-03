@@ -12,6 +12,7 @@
     background-attachment: fixed;
     color: #0F2936;
     min-height: 100%;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -21,6 +22,15 @@
     background-attachment: fixed;
     color: #0F2936;
     min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  .safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .safe-bottom {
+    padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
   }
 
   .tabular-nums {

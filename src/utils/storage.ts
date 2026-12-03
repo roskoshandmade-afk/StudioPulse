@@ -1,6 +1,12 @@
-import { createDemoData } from '../data/demoData';
-import { AppData } from '../types';
+import { createDemoData, createEmptyData } from '../data/demoData';
+import { AppData, StudioBrandSettings } from '../types';
+import { normalizeAppData } from './normalize';
 import { createSampleProposal } from './proposals';
+import {
+  DEFAULT_BRAND_SETTINGS,
+  isGenericStudioName,
+  PLATFORM_BRAND_NAME,
+} from './rolesAndBrand';
 
 export const STORAGE_KEY = 'studio_pulse_sandbox_data_v1';
 export const SYNC_META_KEY = 'studio_pulse_sandbox_sync_meta_v1';
@@ -19,9 +25,74 @@ const DEFAULT_SYNC_META: LocalSyncMeta = {
   lastSyncedAt: null,
 };
 
-export function loadSyncMeta(): LocalSyncMeta {
+function sanitizeStudioIdForKey(studioId: string): string {
+  return studioId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+export function getStudioStorageKey(studioId?: string | null): string {
+  if (studioId && studioId.trim()) {
+    return `studio_state_${sanitizeStudioIdForKey(studioId)}`;
+  }
+  return STORAGE_KEY;
+}
+
+export function getStudioSyncMetaKey(studioId?: string | null): string {
+  if (studioId && studioId.trim()) {
+    return `studio_sync_meta_${sanitizeStudioIdForKey(studioId)}`;
+  }
+  return SYNC_META_KEY;
+}
+
+export function createCleanStudioStarterData(studioName?: string): AppData {
+  const rawName = (studioName || '').trim();
+  const cleanName = rawName && !isGenericStudioName(rawName) ? rawName : '';
+  const base = createEmptyData();
+  const brandSettings: StudioBrandSettings = {
+    ...DEFAULT_BRAND_SETTINGS,
+    studioName: cleanName,
+    isConfigured: false,
+  };
+  return (
+    normalizeAppData({
+      ...base,
+      settings: {
+        ...base.settings,
+        studioName: cleanName || PLATFORM_BRAND_NAME,
+      },
+      brandSettings,
+      studioExpenses: [],
+      proposals: [],
+    }) ?? {
+      ...base,
+      settings: {
+        ...base.settings,
+        studioName: cleanName || PLATFORM_BRAND_NAME,
+      },
+      brandSettings,
+      studioExpenses: [],
+      proposals: [],
+    }
+  );
+}
+
+function createStarterDemo(): AppData {
+  const base = createDemoData();
+  return (
+    normalizeAppData({
+      ...base,
+      studioExpenses: base.studioExpenses ?? [],
+      proposals: [createSampleProposal()],
+    }) ?? {
+      ...base,
+      studioExpenses: [],
+      proposals: [createSampleProposal()],
+    }
+  );
+}
+
+export function loadSyncMeta(studioId?: string | null): LocalSyncMeta {
   try {
-    const raw = localStorage.getItem(SYNC_META_KEY);
+    const raw = localStorage.getItem(getStudioSyncMetaKey(studioId));
     if (!raw) return { ...DEFAULT_SYNC_META };
     const parsed = JSON.parse(raw) as Partial<LocalSyncMeta>;
     const hasPendingChanges = Boolean(parsed?.hasPendingChanges);
@@ -47,127 +118,131 @@ export function loadSyncMeta(): LocalSyncMeta {
   }
 }
 
-export function saveSyncMeta(meta: LocalSyncMeta): void {
+export function saveSyncMeta(meta: LocalSyncMeta, studioId?: string | null): void {
   try {
-    localStorage.setItem(SYNC_META_KEY, JSON.stringify(meta));
+    localStorage.setItem(getStudioSyncMetaKey(studioId), JSON.stringify(meta));
   } catch {
     // Ignore storage quota errors gracefully
   }
 }
 
-export function loadAppData(): AppData {
+export function loadAppData(studioId?: string | null, studioName?: string): AppData {
+  const storageKey = getStudioStorageKey(studioId);
+  const isTenantScoped = Boolean(studioId && studioId.trim());
+
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) {
-      const demo: AppData = {
-        ...createDemoData(),
-        proposals: [createSampleProposal()],
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(demo));
-      return demo;
-    }
-    const parsed = JSON.parse(raw) as Partial<AppData>;
-    if (
-      !parsed ||
-      !Array.isArray(parsed.projects) ||
-      !Array.isArray(parsed.team) ||
-      !Array.isArray(parsed.worklogs) ||
-      !Array.isArray(parsed.expenses)
-    ) {
-      const demo: AppData = {
-        ...createDemoData(),
-        proposals: [createSampleProposal()],
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(demo));
+      if (isTenantScoped) {
+        return createCleanStudioStarterData(studioName);
+      }
+      const demo = createStarterDemo();
+      saveAppData(demo, studioId);
       return demo;
     }
 
-    // Seamlessly upgrade untouched v1 single demo project to the new v2 3-project studio portfolio
-    const syncMeta = loadSyncMeta();
-    const isUntouchedLegacyDemo =
-      !syncMeta.hasPendingChanges &&
-      (parsed.version || 1) < 2 &&
-      parsed.projects.length === 1 &&
-      parsed.projects[0]?.id === 'proj_demo_presnya';
-    if (isUntouchedLegacyDemo) {
-      const demo: AppData = {
-        ...createDemoData(),
-        proposals: [createSampleProposal()],
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(demo));
+    const normalized = normalizeAppData(raw);
+    if (!normalized) {
+      if (isTenantScoped) {
+        return createCleanStudioStarterData(studioName);
+      }
+      const demo = createStarterDemo();
+      saveAppData(demo, studioId);
       return demo;
     }
 
-    const existingProposals = Array.isArray(parsed.proposals)
-      ? parsed.proposals
-      : parsed.projects.some((p) => p.isDemo)
-      ? [createSampleProposal()]
-      : [];
+    // Seamlessly upgrade untouched v1 single demo project only in legacy unscoped mode
+    if (!isTenantScoped) {
+      const syncMeta = loadSyncMeta(studioId);
+      const isUntouchedLegacyDemo =
+        !syncMeta.hasPendingChanges &&
+        (normalized.version || 1) < 2 &&
+        normalized.projects.length === 1 &&
+        normalized.projects[0]?.id === 'proj_demo_presnya';
+      if (isUntouchedLegacyDemo) {
+        const demo = createStarterDemo();
+        saveAppData(demo, studioId);
+        return demo;
+      }
+    }
+
+    const existingProposals =
+      Array.isArray(normalized.proposals) && normalized.proposals.length > 0
+        ? normalized.proposals
+        : normalized.projects.some((p) => p.isDemo)
+        ? [createSampleProposal()]
+        : [];
 
     return {
-      version: parsed.version || 2,
-      settings: parsed.settings || {
-        defaultFotLimitPercent: 45,
-        studioName: 'Студия Пульс',
-      },
-      team: parsed.team,
-      projects: parsed.projects,
-      worklogs: parsed.worklogs,
-      expenses: parsed.expenses,
+      ...normalized,
+      studioExpenses: normalized.studioExpenses ?? [],
       proposals: existingProposals,
     };
   } catch {
-    return {
-      ...createDemoData(),
-      proposals: [createSampleProposal()],
-    };
+    return isTenantScoped ? createCleanStudioStarterData(studioName) : createStarterDemo();
   }
 }
 
-export function saveAppData(data: AppData): void {
+export function saveAppData(data: AppData, studioId?: string | null): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(getStudioStorageKey(studioId), JSON.stringify(data));
   } catch {
     // Ignore storage quota errors gracefully
+  }
+}
+
+export function clearStudioLocalCache(studioId: string): void {
+  try {
+    localStorage.removeItem(getStudioStorageKey(studioId));
+    localStorage.removeItem(getStudioSyncMetaKey(studioId));
+  } catch {
+    // Ignore storage errors gracefully
   }
 }
 
 /**
- * Immediately persists a local user mutation to localStorage together with
+ * Immediately persists a local user mutation to tenant-isolated localStorage together with
  * exact timestamp, dirty flag (`hasPendingChanges: true`), and incremented `pendingCount`.
  */
-export function saveLocalMutation(data: AppData, incrementPending = true): LocalSyncMeta {
-  const prev = loadSyncMeta();
+export function saveLocalMutation(
+  data: AppData,
+  incrementPending = true,
+  studioId?: string | null
+): LocalSyncMeta {
+  const prev = loadSyncMeta(studioId);
   const nextMeta: LocalSyncMeta = {
     localUpdatedAt: Date.now(),
     hasPendingChanges: true,
     pendingCount: incrementPending ? prev.pendingCount + 1 : Math.max(1, prev.pendingCount),
     lastSyncedAt: prev.lastSyncedAt,
   };
-  saveAppData(data);
-  saveSyncMeta(nextMeta);
+  saveAppData(data, studioId);
+  saveSyncMeta(nextMeta, studioId);
   return nextMeta;
 }
 
 /**
  * Marks local changes as successfully synced to Supabase (`hasPendingChanges = false`, `pendingCount = 0`).
  */
-export function markSyncCompleted(syncedAt = Date.now()): LocalSyncMeta {
-  const prev = loadSyncMeta();
+export function markSyncCompleted(
+  syncedAt = Date.now(),
+  studioId?: string | null
+): LocalSyncMeta {
+  const prev = loadSyncMeta(studioId);
   const nextMeta: LocalSyncMeta = {
     localUpdatedAt: prev.localUpdatedAt || syncedAt,
     hasPendingChanges: false,
     pendingCount: 0,
     lastSyncedAt: syncedAt,
   };
-  saveSyncMeta(nextMeta);
+  saveSyncMeta(nextMeta, studioId);
   return nextMeta;
 }
 
 /**
  * Persists a clean snapshot fetched from Supabase (only called when `hasPendingChanges === false`).
  */
-export function saveRemoteSnapshot(data: AppData): LocalSyncMeta {
+export function saveRemoteSnapshot(data: AppData, studioId?: string | null): LocalSyncMeta {
   const now = Date.now();
   const nextMeta: LocalSyncMeta = {
     localUpdatedAt: now,
@@ -175,8 +250,9 @@ export function saveRemoteSnapshot(data: AppData): LocalSyncMeta {
     pendingCount: 0,
     lastSyncedAt: now,
   };
-  saveAppData(data);
-  saveSyncMeta(nextMeta);
+  const safe = normalizeAppData(data) ?? data;
+  saveAppData(safe, studioId);
+  saveSyncMeta(nextMeta, studioId);
   return nextMeta;
 }
 
@@ -194,29 +270,21 @@ export function exportDataToJson(data: AppData): void {
   URL.revokeObjectURL(url);
 }
 
-export function parseImportedJson(rawText: string): { ok: true; data: AppData } | { ok: false; error: string } {
+export function parseImportedJson(
+  rawText: string
+): { ok: true; data: AppData } | { ok: false; error: string } {
   try {
-    const parsed = JSON.parse(rawText) as Partial<AppData>;
-    if (!parsed || typeof parsed !== 'object') {
+    const parsed = JSON.parse(rawText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, error: 'Файл не является корректным JSON-объектом.' };
     }
-    if (!Array.isArray(parsed.projects) || !Array.isArray(parsed.team)) {
+    const normalized = normalizeAppData(parsed);
+    if (!normalized) {
       return { ok: false, error: 'В файле отсутствуют обязательные разделы projects или team.' };
     }
     return {
       ok: true,
-      data: {
-        version: parsed.version || 1,
-        settings: parsed.settings || {
-          defaultFotLimitPercent: 40,
-          studioName: 'Студия Пульс',
-        },
-        team: parsed.team,
-        projects: parsed.projects,
-        worklogs: Array.isArray(parsed.worklogs) ? parsed.worklogs : [],
-        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-        proposals: Array.isArray(parsed.proposals) ? parsed.proposals : [],
-      },
+      data: normalized,
     };
   } catch {
     return { ok: false, error: 'Не удалось прочитать JSON. Проверьте формат файла.' };
@@ -231,6 +299,7 @@ export interface ClientSnapshot {
   status: AppData['projects'][number]['status'];
   links: AppData['projects'][number]['links'];
   paymentStages: AppData['projects'][number]['paymentStages'];
+  brandSettings?: StudioBrandSettings;
   workStages: Array<{
     id: string;
     paymentStageId: string;
@@ -244,15 +313,6 @@ export interface ClientSnapshot {
   }>;
 }
 
-function encodeBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
 function decodeBase64Utf8(encoded: string): string {
   const pad = encoded.length % 4 === 0 ? '' : '='.repeat(4 - (encoded.length % 4));
   const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/') + pad;
@@ -264,48 +324,26 @@ function decodeBase64Utf8(encoded: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-export function buildClientShareUrl(project: AppData['projects'][number]): string {
+/**
+ * Builds a clean Multi-Tenant SaaS client guest URL loaded strictly via
+ * Supabase RPC `get_public_client_project(p_studio_id, p_project_id)`.
+ */
+export function buildClientShareUrl(
+  project: AppData['projects'][number],
+  studioId: string
+): string {
   const url = new URL(window.location.origin + window.location.pathname);
-  url.searchParams.set('view', 'client');
+  url.searchParams.set('mode', 'client');
+  url.searchParams.set('studio', studioId);
   url.searchParams.set('project', project.id);
-
-  // Strip all internal notes, team/salary/cost info — strictly client-visible data
-  const snapshot: ClientSnapshot = {
-    id: project.id,
-    name: project.name,
-    address: project.address,
-    areaSqm: project.areaSqm,
-    status: project.status,
-    links: project.links,
-    paymentStages: project.paymentStages,
-    workStages: project.workStages.map((ws) => ({
-      id: ws.id,
-      paymentStageId: ws.paymentStageId,
-      title: ws.title,
-      planStart: ws.planStart,
-      planEnd: ws.planEnd,
-      actualStart: ws.actualStart,
-      actualEnd: ws.actualEnd,
-      progress: ws.progress,
-      delayReason: ws.delayReason,
-    })),
-  };
-
-  try {
-    const encoded = encodeBase64Utf8(JSON.stringify(snapshot));
-    if (encoded.length < 6000) {
-      url.hash = `snapshot=${encoded}`;
-    }
-  } catch {
-    // Fallback to query params only
-  }
-
   return url.toString();
 }
 
 export function parseClientUrlParams(): {
   isLockedClient: boolean;
+  studioId: string | null;
   projectId: string | null;
+  clientToken: string | null;
   snapshot: ClientSnapshot | null;
 } {
   try {
@@ -319,12 +357,16 @@ export function parseClientUrlParams(): {
         ? new URLSearchParams(rawHash.slice(hashQueryIndex + 1))
         : null;
 
-    const readParam = (key: string): string | null =>
-      searchParams.get(key) ?? hashParams?.get(key) ?? null;
+    const readParam = (key: string): string | null => {
+      const val = searchParams.get(key) ?? hashParams?.get(key) ?? null;
+      return val && val.trim() ? val.trim() : null;
+    };
 
-    const view = (readParam('view') || '').trim().toLowerCase();
-    const mode = (readParam('mode') || '').trim().toLowerCase();
+    const view = (readParam('view') || '').toLowerCase();
+    const mode = (readParam('mode') || '').toLowerCase();
+    const studioId = readParam('studio');
     const projectId = readParam('project');
+    const clientToken = readParam('client_token');
     let snapshot: ClientSnapshot | null = null;
 
     const snapshotMarker = 'snapshot=';
@@ -340,12 +382,20 @@ export function parseClientUrlParams(): {
     }
 
     return {
-      isLockedClient: view === 'client' || mode === 'client',
+      isLockedClient: view === 'client' || mode === 'client' || Boolean(clientToken),
+      studioId,
       projectId,
+      clientToken,
       snapshot,
     };
   } catch {
-    return { isLockedClient: false, projectId: null, snapshot: null };
+    return {
+      isLockedClient: false,
+      studioId: null,
+      projectId: null,
+      clientToken: null,
+      snapshot: null,
+    };
   }
 }
 

@@ -25,6 +25,7 @@ import {
 
 interface SupabaseSettingsModalProps {
   open: boolean;
+  studioId?: string | null;
   syncStatus: SyncStatus;
   realtimeStatus: RealtimeStatus;
   hasPendingChanges: boolean;
@@ -56,6 +57,7 @@ function formatSyncTimestamp(ts: number | null): string {
 
 export const SupabaseSettingsModal: React.FC<SupabaseSettingsModalProps> = ({
   open,
+  studioId,
   syncStatus,
   realtimeStatus,
   hasPendingChanges,
@@ -109,7 +111,7 @@ export const SupabaseSettingsModal: React.FC<SupabaseSettingsModalProps> = ({
     setTesting(true);
     setTestResult(null);
 
-    const res = await testSupabaseConnection(cleanUrl, cleanKey);
+    const res = await testSupabaseConnection(cleanUrl, cleanKey, studioId);
     setTesting(false);
 
     if (res.ok) {
@@ -152,7 +154,8 @@ export const SupabaseSettingsModal: React.FC<SupabaseSettingsModalProps> = ({
       setTestResult({
         ok: true,
         message: 'Локальные данные успешно отправлены в облако',
-        detail: 'Строка public.studio_state (id = main) перезаписана текущим локальным состоянием. Очередь очищена.',
+        detail:
+          'Запись вашей студии в public.studio_state перезаписана текущим локальным состоянием. Очередь очищена.',
       });
     } else {
       const codeTag = res.error?.code
@@ -226,10 +229,11 @@ export const SupabaseSettingsModal: React.FC<SupabaseSettingsModalProps> = ({
               Настройки подключения Supabase
             </h2>
             <p className="mt-1 text-xs text-[#4C6D7C]">
-              Offline-First синхронизация через таблицу{' '}
+              Изолированная Offline-First синхронизация через{' '}
               <code className="rounded bg-[#EEF8FA] px-1.5 py-0.5 font-mono text-[#0D9488]">
                 public.studio_state
-              </code>
+              </code>{' '}
+              по <code className="font-mono text-[#0F2936]">studio_id</code>
             </p>
           </div>
           <button

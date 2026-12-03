@@ -16,6 +16,7 @@ import { formatDate, formatShortDate, getTodayIso } from '../utils/calculations'
 interface GanttChartProps {
   project: Project;
   team: TeamMember[];
+  readOnly?: boolean;
   onUpdateWorkStages: (workStages: WorkSubStage[]) => void;
 }
 
@@ -53,14 +54,14 @@ function getMondayBefore(ms: number): number {
 export const GanttChart: React.FC<GanttChartProps> = ({
   project,
   team,
+  readOnly = false,
   onUpdateWorkStages,
 }) => {
   const [editingTask, setEditingTask] = useState<WorkSubStage | null>(null);
   const [isAddingTask, setIsAddingTask] = useState(false);
   const [collapsedStages, setCollapsedStages] = useState<Record<string, boolean>>({});
-  const [displayMode, setDisplayMode] = useState<'gantt' | 'timeline'>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? 'timeline' : 'gantt'
-  );
+  const [displayMode, setDisplayMode] = useState<'gantt' | 'timeline'>('gantt');
+  const [mobileView, setMobileView] = useState<'tasks' | 'scale'>('tasks');
 
   const memberMap = useMemo(() => new Map(team.map((m) => [m.id, m])), [team]);
   const todayIso = getTodayIso();
@@ -186,6 +187,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   };
 
   const openAddTask = (paymentStageId: string) => {
+    if (readOnly) return;
     const endDate = new Date();
     endDate.setDate(endDate.getDate() + 10);
     const end = `${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-${String(endDate.getDate()).padStart(2, '0')}`;
@@ -206,12 +208,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   };
 
   const openEditTask = (task: WorkSubStage) => {
+    if (readOnly) return;
     setEditingTask({ ...task });
     setIsAddingTask(false);
   };
 
   const handleSaveTask = (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     if (!editingTask || !editingTask.title.trim()) return;
     const cleaned: WorkSubStage = {
       ...editingTask,
@@ -230,12 +234,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   };
 
   const handleDeleteTask = (taskId: string) => {
+    if (readOnly) return;
     onUpdateWorkStages(project.workStages.filter((ws) => ws.id !== taskId));
     setEditingTask(null);
     setIsAddingTask(false);
   };
 
   const handleQuickProgress = (taskId: string, progress: number) => {
+    if (readOnly) return;
     onUpdateWorkStages(
       project.workStages.map((ws) => {
         if (ws.id !== taskId) return ws;
@@ -352,10 +358,42 @@ export const GanttChart: React.FC<GanttChartProps> = ({
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {/* View Mode Toggle: Gantt vs Compact Timeline */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Mobile Switcher (< md): Задачи / Шкала Ганта */}
           <div
-            className="flex items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F0F9FF]/80 p-1"
+            className="grid w-full grid-cols-2 gap-1 rounded-full border border-[#0EA5E9]/18 bg-[#F0F9FF]/90 p-1 sm:w-auto md:hidden"
+            role="group"
+            aria-label="Переключатель мобильного графика"
+          >
+            <button
+              type="button"
+              onClick={() => setMobileView('tasks')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-full px-3 text-xs transition-all whitespace-nowrap ${
+                mobileView === 'tasks'
+                  ? 'btn-pulse font-semibold'
+                  : 'font-medium text-[#547585] hover:text-[#0F2936]'
+              }`}
+            >
+              <ListTree className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              Задачи
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileView('scale')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-full px-3 text-xs transition-all whitespace-nowrap ${
+                mobileView === 'scale'
+                  ? 'btn-pulse font-semibold'
+                  : 'font-medium text-[#547585] hover:text-[#0F2936]'
+              }`}
+            >
+              <CalendarRange className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              Шкала Ганта
+            </button>
+          </div>
+
+          {/* Desktop View Mode Toggle (md+): Gantt vs Compact Timeline */}
+          <div
+            className="hidden items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F0F9FF]/80 p-1 md:flex"
             role="group"
             aria-label="Режим отображения графика"
           >
@@ -385,7 +423,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             </button>
           </div>
 
-          {project.paymentStages.length > 0 && (
+          {!readOnly && project.paymentStages.length > 0 && (
             <button
               type="button"
               onClick={() => openAddTask(project.paymentStages[0].id)}
@@ -431,8 +469,137 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         <div className="px-6 py-12 text-center text-xs text-[#4C6D7C]">
           Добавьте этапы оплаты КП, чтобы построить иерархию работ на диаграмме Ганта.
         </div>
-      ) : displayMode === 'gantt' ? (
-        /* PROFESSIONAL GANTT CHART WITH STICKY LEFT COLUMN & 2-TIER MONTH/WEEK GRID */
+      ) : (
+        <>
+          {/* MOBILE FULL-WIDTH GANTT SCALE (< md when mobileView === 'scale') */}
+          {mobileView === 'scale' && (
+            <div className="md:hidden">
+              <div className="flex items-center justify-between border-b border-[#DDF0F4] bg-[#F8FCFD] px-4 py-2 text-[11px] text-[#547585]">
+                <span>
+                  {readOnly
+                    ? 'Свайпайте шкалу влево/вправо для просмотра сроков'
+                    : 'Свайпайте шкалу влево/вправо · нажмите на задачу для правки'}
+                </span>
+                <span className="font-mono font-semibold text-[#0284C7]">100%</span>
+              </div>
+              <div className="w-full overflow-x-auto touch-pan-x [-webkit-overflow-scrolling:touch]">
+                <div style={{ minWidth: `${calendar.timelineWidthPx}px` }}>
+                  {/* Two-Tier Month + Week Header (Full Width) */}
+                  <div className="border-b border-[#C5E6EC] bg-[#EEF8FA] select-none">
+                    <div className="relative h-7 border-b border-[#D4ECF1]">
+                      {calendar.months.map((m) => (
+                        <div
+                          key={m.key}
+                          style={{ left: `${m.leftPct}%`, width: `${m.widthPct}%` }}
+                          className="absolute top-0 bottom-0 flex items-center overflow-hidden border-r border-[#D4ECF1] px-2 text-[11px] font-bold text-[#0F2936]"
+                        >
+                          <span className="truncate">{m.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="relative h-7">
+                      {calendar.weeks.map((w, idx) => (
+                        <div
+                          key={idx}
+                          style={{ left: `${w.leftPct}%`, width: `${w.widthPct}%` }}
+                          className="absolute top-0 bottom-0 flex items-center border-r border-[#D4ECF1] px-1.5 font-mono text-[10px] tabular-nums text-[#4C6D7C]"
+                        >
+                          {w.label}
+                        </div>
+                      ))}
+                      {calendar.todayPct >= 0 && calendar.todayPct <= 100 && (
+                        <div
+                          style={{ left: `${calendar.todayPct}%` }}
+                          className="pointer-events-none absolute top-0 bottom-0 z-20 -translate-x-1/2"
+                        >
+                          <div className="rounded-full bg-[#0284C9] px-1.5 py-0.5 font-mono text-[9px] font-bold text-white whitespace-nowrap">
+                            {formatShortDate(todayIso)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Full-width Mobile Timeline Rows */}
+                  <div className="divide-y divide-[#DDF0F4]">
+                    {grouped.map((group) => (
+                      <div key={group.stageId}>
+                        <div className="sticky left-0 flex items-center justify-between bg-[#EEF8FA]/90 px-3 py-2 text-[11px] font-bold text-[#0F2936]">
+                          <span className="truncate">{group.title}</span>
+                          <span className="ml-2 shrink-0 font-mono">{group.avgProgress}%</span>
+                        </div>
+                        <div className="divide-y divide-[#E4F3F7]">
+                          {group.tasks.map((task) => {
+                            const geo = computeTaskGeometry(task);
+                            return (
+                              <div
+                                key={task.id}
+                                onClick={readOnly ? undefined : () => openEditTask(task)}
+                                className={`relative py-2.5 ${readOnly ? '' : 'cursor-pointer'}`}
+                                style={{ minHeight: '64px' }}
+                              >
+                                {calendar.weeks.map((w, idx) => (
+                                  <div
+                                    key={idx}
+                                    style={{ left: `${w.leftPct}%`, width: `${w.widthPct}%` }}
+                                    className="pointer-events-none absolute top-0 bottom-0 border-r border-[#E4F3F7]"
+                                  />
+                                ))}
+                                {calendar.todayPct >= 0 && calendar.todayPct <= 100 && (
+                                  <div
+                                    style={{ left: `${calendar.todayPct}%` }}
+                                    className="pointer-events-none absolute top-0 bottom-0 z-10 w-[1.5px] bg-[#0284C7]/75"
+                                  />
+                                )}
+                                {/* Floating task label pinned cleanly to left viewport edge */}
+                                <div className="sticky left-2 z-20 mb-1.5 inline-flex max-w-[85vw] items-center gap-1.5 rounded-full bg-white/92 px-2.5 py-0.5 text-[10px] font-semibold text-[#0F2936] shadow-2xs">
+                                  <span className="truncate">{task.title}</span>
+                                  <span className="shrink-0 font-mono text-[#0D9488]">
+                                    {task.progress}%
+                                  </span>
+                                </div>
+                                <div className="relative h-3.5">
+                                  {geo.planLeft !== null && geo.planWidth !== null && (
+                                    <div
+                                      style={{ left: `${geo.planLeft}%`, width: `${geo.planWidth}%` }}
+                                      className="gantt-plan-hatch absolute top-0 h-3 rounded-sm border border-[#0284C7]/75"
+                                    />
+                                  )}
+                                </div>
+                                <div className="relative mt-1 h-4.5">
+                                  {geo.baseLeft !== null && geo.baseWidth !== null && (
+                                    <div
+                                      style={{ left: `${geo.baseLeft}%`, width: `${geo.baseWidth}%` }}
+                                      className="absolute top-0 h-4 overflow-hidden rounded-full border border-[#B5DFE8] bg-[#E8F6F9]"
+                                    >
+                                      <div
+                                        className={`h-full rounded-full ${geo.mainFillColorClass}`}
+                                        style={{ width: `${task.progress}%` }}
+                                      />
+                                    </div>
+                                  )}
+                                  {geo.tailLeft !== null && geo.tailWidth !== null && (
+                                    <div
+                                      style={{ left: `${geo.tailLeft}%`, width: `${geo.tailWidth}%` }}
+                                      className={`absolute top-0 h-4 rounded-r-full ${geo.tailColorClass}`}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* DESKTOP GANTT VIEW (strictly md+ when displayMode === 'gantt') */}
+          <div className={displayMode === 'gantt' ? 'hidden md:block' : 'hidden'}>
+        {/* PROFESSIONAL GANTT CHART WITH STICKY LEFT COLUMN & 2-TIER MONTH/WEEK GRID */}
         <div className="overflow-x-auto">
           <div style={{ minWidth: `${320 + calendar.timelineWidthPx}px` }}>
             {/* Calendar Header Row */}
@@ -543,7 +710,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           <span className="font-mono text-xs font-bold tabular-nums text-[#0F2936]">
                             {group.avgProgress}%
                           </span>
-                          {group.stageId !== '__orphans__' && (
+                          {!readOnly && group.stageId !== '__orphans__' && (
                             <button
                               type="button"
                               onClick={() => openAddTask(group.stageId)}
@@ -634,21 +801,29 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                   className={`sticky left-0 z-20 flex w-[300px] shrink-0 flex-col justify-center border-r border-[#0EA5E9]/14 py-3 pr-4 pl-8 transition-colors sm:w-[340px] ${stickyBgClass}`}
                                 >
                                   <div className="flex items-start justify-between gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditTask(task)}
-                                      className="text-left text-xs font-semibold text-[#0F2936] underline-offset-4 hover:text-[#0D9488] hover:underline"
-                                    >
-                                      {task.title}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditTask(task)}
-                                      className="shrink-0 rounded-full p-1 text-[#547585] opacity-75 hover:bg-white hover:text-[#0D9488] hover:opacity-100"
-                                      aria-label="Редактировать подэтап"
-                                    >
-                                      <Pencil className="h-3 w-3" strokeWidth={1.6} />
-                                    </button>
+                                    {readOnly ? (
+                                      <span className="text-left text-xs font-semibold text-[#0F2936]">
+                                        {task.title}
+                                      </span>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditTask(task)}
+                                          className="text-left text-xs font-semibold text-[#0F2936] underline-offset-4 hover:text-[#0D9488] hover:underline"
+                                        >
+                                          {task.title}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditTask(task)}
+                                          className="shrink-0 rounded-full p-1 text-[#547585] opacity-75 hover:bg-white hover:text-[#0D9488] hover:opacity-100"
+                                          aria-label="Редактировать подэтап"
+                                        >
+                                          <Pencil className="h-3 w-3" strokeWidth={1.6} />
+                                        </button>
+                                      </>
+                                    )}
                                   </div>
 
                                   <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
@@ -661,23 +836,29 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                       </span>
                                     </div>
 
-                                    <label className="inline-flex items-center gap-1.5">
-                                      <input
-                                        type="range"
-                                        min={0}
-                                        max={100}
-                                        step={5}
-                                        value={task.progress}
-                                        onChange={(e) =>
-                                          handleQuickProgress(task.id, Number(e.target.value))
-                                        }
-                                        className="h-1 w-12 cursor-pointer accent-[#0D9488]"
-                                        aria-label={`Готовность ${task.title}`}
-                                      />
+                                    {readOnly ? (
                                       <span className="w-8 text-right font-mono font-semibold tabular-nums text-[#0F2936]">
                                         {task.progress}%
                                       </span>
-                                    </label>
+                                    ) : (
+                                      <label className="inline-flex items-center gap-1.5">
+                                        <input
+                                          type="range"
+                                          min={0}
+                                          max={100}
+                                          step={5}
+                                          value={task.progress}
+                                          onChange={(e) =>
+                                            handleQuickProgress(task.id, Number(e.target.value))
+                                          }
+                                          className="h-1 w-12 cursor-pointer accent-[#0D9488]"
+                                          aria-label={`Готовность ${task.title}`}
+                                        />
+                                        <span className="w-8 text-right font-mono font-semibold tabular-nums text-[#0F2936]">
+                                          {task.progress}%
+                                        </span>
+                                      </label>
+                                    )}
                                   </div>
 
                                   {(geo.hasOverrun || task.delayReason !== 'none') && (
@@ -698,8 +879,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
 
                                 {/* Right Two-Layer Plan / Fact Canvas */}
                                 <div
-                                  onClick={() => openEditTask(task)}
-                                  className="relative flex-1 cursor-pointer py-3"
+                                  onClick={readOnly ? undefined : () => openEditTask(task)}
+                                  className={`relative flex-1 py-3 ${readOnly ? '' : 'cursor-pointer'}`}
                                   style={{ minWidth: `${calendar.timelineWidthPx}px`, minHeight: '74px' }}
                                 >
                                   {/* Week Gridlines */}
@@ -808,8 +989,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             </div>
           </div>
         </div>
-      ) : (
-        /* COMPACT TIMELINE MODE (IDEAL FOR MOBILE & QUICK STAGE REVIEW) */
+          </div>
+
+          {/* TASKS / COMPACT TIMELINE LIST (Shown on mobile when mobileView === 'tasks', and on desktop when displayMode === 'timeline') */}
+          <div
+            className={`${mobileView === 'tasks' ? 'block' : 'hidden'} ${
+              displayMode === 'timeline' ? 'md:block' : 'md:hidden'
+            }`}
+          >
         <div className="divide-y divide-[#DDF0F4]">
           {grouped.map((group) => {
             const isCollapsed = !!collapsedStages[group.stageId];
@@ -841,7 +1028,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                     <span className="font-mono text-xs font-bold tabular-nums text-[#0F2936]">
                       {group.avgProgress}%
                     </span>
-                    {group.stageId !== '__orphans__' && (
+                    {!readOnly && group.stageId !== '__orphans__' && (
                       <button
                         type="button"
                         onClick={() => openAddTask(group.stageId)}
@@ -862,8 +1049,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                       return (
                         <div
                           key={task.id}
-                          onClick={() => openEditTask(task)}
-                          className={`cursor-pointer px-6 py-4 transition-colors ${
+                          onClick={readOnly ? undefined : () => openEditTask(task)}
+                          className={`${readOnly ? '' : 'cursor-pointer '}px-6 py-4 transition-colors ${
                             geo.isCriticalRow
                               ? 'border-l-4 border-l-rose-500 bg-gradient-to-r from-[#FFF1F2]/92 to-[#FFF7ED]/82 hover:from-[#FFE4E6]/85 hover:to-[#FFF1F2]/80'
                               : geo.isWarningRow
@@ -936,10 +1123,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             );
           })}
         </div>
+          </div>
+        </>
       )}
 
       {/* Edit / Add Work Sub-Stage Modal */}
-      {editingTask && (
+      {!readOnly && editingTask && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F2936]/40 p-4 backdrop-blur-xs"
           role="dialog"

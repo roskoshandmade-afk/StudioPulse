@@ -4,16 +4,24 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 
-const DEFAULT_SANDBOX_SUPABASE_URL = 'https://vrnyoyezgtbijnwlsflc.supabase.co';
+const DEFAULT_SUPABASE_URL = 'https://vrnyoyezgtbijnwlsflc.supabase.co';
+const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_F8e6-6rx3OGHTqGQM4uryA_hj8pb1sS';
+const DEPRECATED_HOST_PATTERN = /iufvrdvwrcwyfokdvpeb\.supabase\.co/i;
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const supabaseUrl = (
-    env.VITE_SUPABASE_URL ||
-    env.SUPABASE_URL ||
-    DEFAULT_SANDBOX_SUPABASE_URL
-  ).trim();
-  const supabaseAnonKey = (env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  const rawEnvUrl = (env.VITE_SUPABASE_URL || env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+
+  const isDeprecatedEnv = DEPRECATED_HOST_PATTERN.test(rawEnvUrl);
+  const supabaseUrl =
+    rawEnvUrl && !isDeprecatedEnv ? rawEnvUrl : DEFAULT_SUPABASE_URL;
+
+  const rawEnvKey = (env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  const supabaseAnonKey =
+    rawEnvKey && !isDeprecatedEnv ? rawEnvKey : DEFAULT_SUPABASE_ANON_KEY;
 
   return {
     base: './',
