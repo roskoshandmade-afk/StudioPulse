@@ -128,6 +128,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   const wasOpenRef = useRef(false);
   const initializedTargetKeyRef = useRef<string | null>(null);
+  const submitLockRef = useRef(false);
 
   const editingProjectId = editingProject?.id ?? null;
 
@@ -138,6 +139,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     if (!open) {
       wasOpenRef.current = false;
       initializedTargetKeyRef.current = null;
+      submitLockRef.current = false;
       setConfirmDiscardOpen(false);
       return;
     }
@@ -476,10 +478,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     if (!name.trim()) {
       setError('Укажите название проекта');
       return;
     }
+    submitLockRef.current = true;
 
     const parsedArea = parseDecimalInput(areaSqm);
     const parsedRate = parseIntegerInput(ratePerSqm);

@@ -6,12 +6,14 @@ import {
 import {
   CommercialProposal,
   Project,
+  ProposalDurationUnit,
   ProposalExtraOption,
+  ProposalMeasurementMode,
   ProposalPaymentTemplate,
   ProposalTariffKey,
   TeamMember,
 } from '../types';
-import { getTodayIso } from './calculations';
+import { formatCurrency, getTodayIso } from './calculations';
 
 export interface ProposalTariffPreset {
   key: ProposalTariffKey;
@@ -25,27 +27,37 @@ export interface ProposalTariffPreset {
   deliverables2Stage: string[];
 }
 
+export const PROPOSAL_DURATION_UNIT_OPTIONS: Array<{
+  value: ProposalDurationUnit;
+  shortLabel: string;
+  label: string;
+}> = [
+  { value: 'working_days', shortLabel: 'раб.\u00A0дн.', label: 'раб. дн.' },
+  { value: 'days', shortLabel: 'дн.', label: 'дней' },
+  { value: 'weeks', shortLabel: 'нед.', label: 'недель' },
+];
+
 export const DEFAULT_OUTSIDE_PROJECT_ITEMS: string[] = [
-  'Инженерные проекты (отопление, вентиляция, кондиционирование, слаботочные сети, электропроект)',
+  'Инженерные разделы: отопление, вентиляция, кондиционирование, слаботочные сети и электропроект',
   'Согласование перепланировки в контролирующих органах и БТИ',
-  'Авторский надзор и комплектация объекта (оформляются отдельным соглашением по желанию Заказчика)',
-  'Выезд на замеры за пределами города оплачивается отдельно по согласованию',
+  'Авторский надзор и комплектация объекта (подключаются отдельно)',
+  'Выезд на замеры за пределы города рассчитывается отдельно',
 ];
 
 export const DEFAULT_WHATS_MORE_ITEMS: string[] = [
-  'Чёткая фиксация этапов и промежуточных согласований в рабочем чате с дизайнером',
+  'Понятная фиксация этапов и промежуточных согласований в рабочем чате с дизайнером',
   'Техническая поддержка прораба и ответы на вопросы по чертежам на старте ремонта',
-  'Возможность подключить авторский надзор и комплектацию по завершении проектной части',
+  'Возможность подключить авторский надзор и комплектацию после завершения проекта',
 ];
 
 export const DEFAULT_BONUS_TEXT =
-  'Партнёрские скидки от проверенных салонов отделочных материалов, освещения и мебели + выездная консультация дизайнера при подборе базовых отделок.';
+  'Партнёрские скидки от проверенных салонов отделочных материалов, освещения и мебели, а также выездная консультация дизайнера при подборе базовых отделок.';
 
 export const DEFAULT_HANDOVER_ITEMS: string[] = [
-  'Печатный проектный альбом формата А3 в 2-х экземплярах (для Заказчика и строительной бригады)',
-  'Полный комплект рабочих чертежей: планировка, демонтаж/монтаж, электрика, свет, сантехника, развёртки стен',
+  'Печатный проектный альбом формата А3 в 2 экземплярах (для вас и строительной бригады)',
+  'Полный комплект рабочих чертежей: планировка, демонтаж и монтаж, электрика, свет, сантехника, развёртки стен',
   'Ведомости отделочных материалов, освещения, сантехники и мебели с артикулами и объёмами',
-  'Фотореалистичные 3D-визуализации всех проектируемых помещений + электронная версия PDF',
+  'Фотореалистичные 3D-визуализации всех помещений и электронная версия в PDF',
 ];
 
 export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> = {
@@ -79,7 +91,7 @@ export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> =
     defaultWorkingDays3: [10, 18, 12],
     defaultWorkingDays2: [15, 15],
     deliverables3Stage: [
-      'Обмерный план, ТЗ и утверждённое планировочное решение (демонтаж / монтаж / мебель)',
+      'Обмерный план, ТЗ и утверждённое планировочное решение (демонтаж, монтаж, мебель)',
       'Планы полов, тёплых полов, потолков, разрезы и узлы примыканий',
       'Планы электрики: розетки, электровыводы, освещение и сценарии выключателей',
       'План сантехнических привязок и развёртки стен всех помещений',
@@ -164,8 +176,28 @@ export function getDefaultDeliverablesForTemplate(
     : [...preset.deliverables3Stage];
 }
 
-export function getDefaultDurationLabel(template: ProposalPaymentTemplate): string {
-  return template === '2-stage-50-50' ? '30 рабочих дней' : '30–50 рабочих дней';
+export function getDefaultStageTitles(template: ProposalPaymentTemplate): string[] {
+  if (template === '2-stage-50-50') {
+    return [
+      '1 этап: обмеры, планировочное решение и концепция',
+      '2 этап: визуализация, рабочие чертежи и выдача альбома',
+    ];
+  }
+  return [
+    '1 этап: обмеры, планировочное решение и концепция',
+    '2 этап: 3D-визуализация и согласование материалов',
+    '3 этап: альбом рабочих чертежей, ведомости и выдача',
+  ];
+}
+
+export function getDefaultStageUnits(template: ProposalPaymentTemplate): ProposalDurationUnit[] {
+  return template === '2-stage-50-50'
+    ? ['working_days', 'working_days']
+    : ['working_days', 'working_days', 'working_days'];
+}
+
+export function getDefaultStageShares(template: ProposalPaymentTemplate): number[] {
+  return template === '2-stage-50-50' ? [50, 50] : [30, 50, 20];
 }
 
 export function getDefaultStageDays(
@@ -178,11 +210,206 @@ export function getDefaultStageDays(
     : [...preset.defaultWorkingDays3];
 }
 
+export function resolveMeasurementMode(proposal: CommercialProposal): ProposalMeasurementMode {
+  if (
+    proposal.measurementMode === 'deduct' ||
+    proposal.measurementMode === 'paid_green' ||
+    proposal.measurementMode === 'exclude'
+  ) {
+    return proposal.measurementMode;
+  }
+  return proposal.deductMeasurementAdvance ? 'deduct' : 'exclude';
+}
+
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(Math.round(n));
+  const mod100 = abs % 100;
+  const mod10 = abs % 10;
+  if (mod100 >= 11 && mod100 <= 19) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
+/**
+ * Formats a duration value with its unit using non-breaking spaces (\u00A0)
+ * so numbers never split from units across lines in preview or PDF.
+ */
+export function formatDurationWithUnit(
+  value: number,
+  unit: ProposalDurationUnit,
+  style: 'short' | 'full' = 'short'
+): string {
+  const safeVal = Math.max(0, Math.round(Number(value) || 0));
+  if (unit === 'weeks') {
+    if (style === 'full') {
+      return `${safeVal}\u00A0${pluralRu(safeVal, 'неделя', 'недели', 'недель')}`;
+    }
+    return `${safeVal}\u00A0нед.`;
+  }
+  if (unit === 'days') {
+    if (style === 'full') {
+      return `${safeVal}\u00A0${pluralRu(safeVal, 'день', 'дня', 'дней')}`;
+    }
+    return `${safeVal}\u00A0дн.`;
+  }
+  if (style === 'full') {
+    return `${safeVal}\u00A0${pluralRu(safeVal, 'рабочий день', 'рабочих дня', 'рабочих дней')}`;
+  }
+  return `${safeVal}\u00A0раб.\u00A0дн.`;
+}
+
+export function toWorkingDaysEquivalent(value: number, unit: ProposalDurationUnit): number {
+  const v = Math.max(0, Number(value) || 0);
+  if (v === 0) return 0;
+  if (unit === 'weeks') return Math.round(v * 5);
+  if (unit === 'days') return Math.max(1, Math.round((v * 5) / 7));
+  return Math.round(v);
+}
+
+/**
+ * Automatically computes overall project duration from payment stages.
+ * Measurements are ALWAYS included inside Stage 1 (never added on top of Stage 1),
+ * so if Stage 1 is shorter than the measurement duration, Stage 1 uses Math.max(stage1, measurement).
+ */
+export function computeAutoProjectDurationLabel(
+  stages: Array<{ durationValue: number; durationUnit: ProposalDurationUnit }>,
+  measurement?: {
+    mode: ProposalMeasurementMode;
+    durationValue: number;
+    durationUnit: ProposalDurationUnit;
+  }
+): string {
+  if (!stages.length) return '0\u00A0рабочих\u00A0дней';
+
+  const units = stages.map((s) => s.durationUnit);
+  const allSameUnit = units.every((u) => u === units[0]);
+  const hasMeasurement = Boolean(
+    measurement && measurement.mode !== 'exclude' && measurement.durationValue > 0
+  );
+
+  if (allSameUnit) {
+    const commonUnit = units[0];
+    let stage1Val = Math.max(0, Math.round(stages[0].durationValue));
+    if (hasMeasurement && measurement) {
+      if (measurement.durationUnit === commonUnit) {
+        stage1Val = Math.max(stage1Val, Math.round(measurement.durationValue));
+      } else {
+        const measWd = toWorkingDaysEquivalent(
+          measurement.durationValue,
+          measurement.durationUnit
+        );
+        const st1Wd = toWorkingDaysEquivalent(stage1Val, commonUnit);
+        if (measWd > st1Wd) {
+          if (commonUnit === 'weeks') stage1Val = Math.ceil(measWd / 5);
+          else if (commonUnit === 'days') stage1Val = Math.ceil((measWd * 7) / 5);
+          else stage1Val = measWd;
+        }
+      }
+    }
+    const restSum = stages
+      .slice(1)
+      .reduce((acc, s) => acc + Math.max(0, Math.round(s.durationValue)), 0);
+    return formatDurationWithUnit(stage1Val + restSum, commonUnit, 'full');
+  }
+
+  // Calendar-only mix (days + weeks) -> aggregate in calendar days (or weeks if exact multiple of 7)
+  const isCalendarOnly = units.every((u) => u === 'days' || u === 'weeks');
+  if (isCalendarOnly) {
+    const toCalDays = (val: number, u: ProposalDurationUnit) =>
+      u === 'weeks' ? Math.round(val * 7) : Math.round(val);
+    let stage1Cal = toCalDays(stages[0].durationValue, stages[0].durationUnit);
+    if (hasMeasurement && measurement) {
+      const measCal =
+        measurement.durationUnit === 'working_days'
+          ? Math.ceil((measurement.durationValue * 7) / 5)
+          : toCalDays(measurement.durationValue, measurement.durationUnit);
+      stage1Cal = Math.max(stage1Cal, measCal);
+    }
+    const restCal = stages
+      .slice(1)
+      .reduce((acc, s) => acc + toCalDays(s.durationValue, s.durationUnit), 0);
+    const totalCal = stage1Cal + restCal;
+    if (totalCal > 0 && totalCal % 7 === 0) {
+      return formatDurationWithUnit(totalCal / 7, 'weeks', 'full');
+    }
+    return formatDurationWithUnit(totalCal, 'days', 'full');
+  }
+
+  // Mixed with working_days -> aggregate in working days
+  let stage1Wd = toWorkingDaysEquivalent(stages[0].durationValue, stages[0].durationUnit);
+  if (hasMeasurement && measurement) {
+    const measWd = toWorkingDaysEquivalent(measurement.durationValue, measurement.durationUnit);
+    stage1Wd = Math.max(stage1Wd, measWd);
+  }
+  const restWd = stages
+    .slice(1)
+    .reduce((acc, s) => acc + toWorkingDaysEquivalent(s.durationValue, s.durationUnit), 0);
+  return formatDurationWithUnit(stage1Wd + restWd, 'working_days', 'full');
+}
+
+export function getDefaultDurationLabel(
+  template: ProposalPaymentTemplate,
+  tariffKey: ProposalTariffKey = 'full'
+): string {
+  const days = getDefaultStageDays(tariffKey, template);
+  const units = getDefaultStageUnits(template);
+  return computeAutoProjectDurationLabel(
+    days.map((d, idx) => ({ durationValue: d, durationUnit: units[idx] || 'working_days' }))
+  );
+}
+
+/**
+ * Recalculates exact integer stage percentages from stage amounts using the Largest Remainder Method.
+ * Protected against division by zero: if total <= 0, returns safe default shares summing to 100%.
+ * Guarantees sum(percentages) === 100 whenever total > 0.
+ */
+export function recalculateStagePercentages(
+  amounts: number[],
+  fallbackShares?: number[]
+): number[] {
+  const count = amounts.length;
+  if (count === 0) return [];
+
+  const safeAmounts = amounts.map((a) => (Number.isFinite(a) && a > 0 ? a : 0));
+  const total = safeAmounts.reduce((acc, v) => acc + v, 0);
+
+  if (total <= 0) {
+    if (fallbackShares && fallbackShares.length === count) {
+      return [...fallbackShares];
+    }
+    const base = Math.floor(100 / count);
+    const rem = 100 - base * count;
+    return safeAmounts.map((_, idx) => base + (idx < rem ? 1 : 0));
+  }
+
+  const exact = safeAmounts.map((a) => (a / total) * 100);
+  const floored = exact.map((e) => Math.floor(e));
+  let remainder = 100 - floored.reduce((acc, v) => acc + v, 0);
+
+  const ranked = exact
+    .map((e, idx) => ({ idx, frac: e - floored[idx], amt: safeAmounts[idx] }))
+    .sort((a, b) => b.frac - a.frac || b.amt - a.amt || a.idx - b.idx);
+
+  const result = [...floored];
+  for (let i = 0; i < remainder; i++) {
+    const target = ranked[i % ranked.length];
+    if (target) {
+      result[target.idx] += 1;
+    }
+  }
+
+  return result;
+}
+
 export interface CalculatedPaymentStage {
   order: number;
   title: string;
   sharePercent: number;
   workingDays: number;
+  durationValue: number;
+  durationUnit: ProposalDurationUnit;
+  durationFormatted: string;
   rawAmount: number;
   deductedAdvance: number;
   payableAmount: number;
@@ -198,13 +425,24 @@ export interface ProposalFinancialBreakdown {
   subtotalBeforeDiscount: number;
   discountAmount: number;
   discountEffectivePercent: number;
+  calculatedTotalBeforeCustomStages: number;
   finalTotal: number;
+  hasCustomStageAmounts: boolean;
   effectiveRatePerSqm: number;
+  measurementMode: ProposalMeasurementMode;
+  measurementAmount: number;
   measurementAdvance: number;
+  measurementPaidAmount: number;
+  measurementDurationValue: number;
+  measurementDurationUnit: ProposalDurationUnit;
+  measurementDurationFormatted: string;
   advanceOverflowApplied: boolean;
   stages: CalculatedPaymentStage[];
+  stageShareSummary: string;
   totalPayableStages: number;
   totalWorkingDays: number;
+  autoDurationLabel: string;
+  effectiveDurationLabel: string;
 }
 
 export interface RecommendedDiscountAnalysis {
@@ -249,109 +487,139 @@ export function calculateProposalFinancials(
       : Math.min(subtotalBeforeDiscount, Math.round(rawDiscount))
   );
 
-  const finalTotal = Math.max(0, subtotalBeforeDiscount - discountAmount);
+  const calculatedTotalBeforeCustomStages = Math.max(0, subtotalBeforeDiscount - discountAmount);
   const discountEffectivePercent =
     subtotalBeforeDiscount > 0 ? Math.max(0, (discountAmount / subtotalBeforeDiscount) * 100) : 0;
+
+  const isTwoStage = proposal.paymentTemplate === '2-stage-50-50';
+  const stageCount = isTwoStage ? 2 : 3;
+  const defaultShares = getDefaultStageShares(proposal.paymentTemplate);
+  const defaultDays = getDefaultStageDays(proposal.tariffKey, proposal.paymentTemplate);
+  const defaultTitles = getDefaultStageTitles(proposal.paymentTemplate);
+  const defaultUnits = getDefaultStageUnits(proposal.paymentTemplate);
+
+  // Compute default auto-split amounts
+  const autoAmounts: number[] = [];
+  if (isTwoStage) {
+    const s1 = Math.round(calculatedTotalBeforeCustomStages * 0.5);
+    const s2 = Math.max(0, calculatedTotalBeforeCustomStages - s1);
+    autoAmounts.push(s1, s2);
+  } else {
+    const s1 = Math.round(calculatedTotalBeforeCustomStages * 0.3);
+    const s2 = Math.round(calculatedTotalBeforeCustomStages * 0.5);
+    const s3 = Math.max(0, calculatedTotalBeforeCustomStages - s1 - s2);
+    autoAmounts.push(s1, s2, s3);
+  }
+
+  // Check if user manually customized stage amounts
+  const customArr = Array.isArray(proposal.customStageAmounts) ? proposal.customStageAmounts : [];
+  const hasCustomStageAmounts = Array.from({ length: stageCount }).some((_, idx) => {
+    const val = customArr[idx];
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0;
+  });
+
+  const resolvedRawAmounts = Array.from({ length: stageCount }).map((_, idx) => {
+    if (hasCustomStageAmounts) {
+      const val = customArr[idx];
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        return Math.round(val);
+      }
+    }
+    return autoAmounts[idx] ?? 0;
+  });
+
+  const finalTotal = hasCustomStageAmounts
+    ? resolvedRawAmounts.reduce((acc, v) => acc + v, 0)
+    : calculatedTotalBeforeCustomStages;
+
   const effectiveRatePerSqm = safeAreaSqm > 0 ? Math.round(finalTotal / safeAreaSqm) : 0;
 
-  // Measurement advance 10 000 ₽ option applies strictly to 3-stage template (or when enabled)
-  const advanceAllowed = proposal.paymentTemplate === '3-stage-30-50-20';
-  const requestedAdvance =
-    advanceAllowed && proposal.deductMeasurementAdvance
-      ? Math.max(0, Math.round(Number(proposal.measurementAdvanceAmount) || 0))
-      : 0;
-  const measurementAdvance = Math.min(finalTotal, requestedAdvance);
+  const resolvedShares = hasCustomStageAmounts
+    ? recalculateStagePercentages(resolvedRawAmounts, defaultShares)
+    : defaultShares;
 
-  const defaultDays = getDefaultStageDays(proposal.tariffKey, proposal.paymentTemplate);
-  const getDays = (idx: number) => {
-    const val = Number(proposal.stageWorkingDays?.[idx]);
-    return Number.isFinite(val) && val > 0 ? Math.round(val) : defaultDays[idx] || 15;
-  };
+  // Measurement mode handling (3 modes: 'deduct' | 'paid_green' | 'exclude')
+  const measurementMode = resolveMeasurementMode(proposal);
+  const measurementAmount = Math.max(0, Math.round(Number(proposal.measurementAdvanceAmount) || 0));
+  const measurementDurationValue = Math.max(
+    1,
+    Math.round(Number(proposal.measurementDurationValue) || 3)
+  );
+  const measurementDurationUnit: ProposalDurationUnit =
+    proposal.measurementDurationUnit || 'working_days';
+  const measurementDurationFormatted = formatDurationWithUnit(
+    measurementDurationValue,
+    measurementDurationUnit,
+    'short'
+  );
 
-  let rawStages: Array<{
-    order: number;
-    title: string;
-    sharePercent: number;
-    workingDays: number;
-    rawAmount: number;
-  }>;
-
-  if (proposal.paymentTemplate === '2-stage-50-50') {
-    const s1 = Math.round(finalTotal * 0.5);
-    const s2 = Math.max(0, finalTotal - s1);
-    rawStages = [
-      {
-        order: 1,
-        title: '1 этап (50%) — старт проекта, планировочное решение и концепция',
-        sharePercent: 50,
-        workingDays: getDays(0),
-        rawAmount: s1,
-      },
-      {
-        order: 2,
-        title: '2 этап (50%) — визуализация, рабочие чертежи и выдача альбома',
-        sharePercent: 50,
-        workingDays: getDays(1),
-        rawAmount: s2,
-      },
-    ];
-  } else {
-    const s1 = Math.round(finalTotal * 0.3);
-    const s2 = Math.round(finalTotal * 0.5);
-    const s3 = Math.max(0, finalTotal - s1 - s2);
-    rawStages = [
-      {
-        order: 1,
-        title: '1 этап (30%) — обмеры, планировочное решение и концепция',
-        sharePercent: 30,
-        workingDays: getDays(0),
-        rawAmount: s1,
-      },
-      {
-        order: 2,
-        title: '2 этап (50%) — 3D-визуализация и согласование материалов',
-        sharePercent: 50,
-        workingDays: getDays(1),
-        rawAmount: s2,
-      },
-      {
-        order: 3,
-        title: '3 этап (20%) — альбом рабочих чертежей, ведомости и выдача',
-        sharePercent: 20,
-        workingDays: getDays(2),
-        rawAmount: s3,
-      },
-    ];
-  }
+  const measurementAdvance =
+    measurementMode === 'deduct' ? Math.min(finalTotal, measurementAmount) : 0;
+  const measurementPaidAmount = measurementMode === 'paid_green' ? measurementAmount : 0;
 
   let remainingAdvanceToDeduct = measurementAdvance;
   let advanceOverflowApplied = false;
 
-  const stages: CalculatedPaymentStage[] = rawStages.map((st, idx) => {
-    const deducted = Math.min(st.rawAmount, remainingAdvanceToDeduct);
+  const stages: CalculatedPaymentStage[] = Array.from({ length: stageCount }).map((_, idx) => {
+    const rawVal = Number(proposal.stageWorkingDays?.[idx]);
+    const durationValue =
+      Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : defaultDays[idx] || 15;
+    const durationUnit: ProposalDurationUnit =
+      proposal.stageDurationUnits?.[idx] || defaultUnits[idx] || 'working_days';
+    const workingDays = toWorkingDaysEquivalent(durationValue, durationUnit);
+
+    const customTitle = proposal.stageTitles?.[idx];
+    const title =
+      typeof customTitle === 'string' && customTitle.trim().length > 0
+        ? customTitle.trim()
+        : defaultTitles[idx];
+
+    const rawAmount = resolvedRawAmounts[idx] ?? 0;
+    const deducted = Math.min(rawAmount, remainingAdvanceToDeduct);
     if (idx > 0 && deducted > 0) {
       advanceOverflowApplied = true;
     }
     remainingAdvanceToDeduct = Math.max(0, remainingAdvanceToDeduct - deducted);
-    const payableAmount = Math.max(0, st.rawAmount - deducted);
+    const payableAmount = Math.max(0, rawAmount - deducted);
+
+    let note: string | undefined;
+    if (deducted > 0) {
+      note = `Зачтён аванс за замеры: −${formatCurrency(deducted)}`;
+    } else if (idx === 0 && measurementMode === 'paid_green' && measurementPaidAmount > 0) {
+      note = `Замеры (${measurementDurationFormatted}) входят в срок 1 этапа`;
+    }
 
     return {
-      order: st.order,
-      title: st.title,
-      sharePercent: st.sharePercent,
-      workingDays: st.workingDays,
-      rawAmount: st.rawAmount,
+      order: idx + 1,
+      title,
+      sharePercent: resolvedShares[idx] ?? 0,
+      workingDays,
+      durationValue,
+      durationUnit,
+      durationFormatted: formatDurationWithUnit(durationValue, durationUnit, 'short'),
+      rawAmount,
       deductedAdvance: deducted,
       payableAmount,
-      note:
-        deducted > 0
-          ? `С вычетом аванса за выезд/замеры (−${deducted.toLocaleString('ru-RU')} ₽)`
-          : undefined,
+      note,
     };
   });
 
   const totalPayableStages = stages.reduce((acc, s) => acc + s.payableAmount, 0);
   const totalWorkingDays = stages.reduce((acc, s) => acc + s.workingDays, 0);
+  const stageShareSummary = stages.map((s) => `${s.sharePercent}%`).join(' / ');
+
+  const autoDurationLabel = computeAutoProjectDurationLabel(
+    stages.map((s) => ({ durationValue: s.durationValue, durationUnit: s.durationUnit })),
+    {
+      mode: measurementMode,
+      durationValue: measurementDurationValue,
+      durationUnit: measurementDurationUnit,
+    }
+  );
+
+  const manualDuration = (proposal.durationLabel || '').trim();
+  const effectiveDurationLabel =
+    proposal.isDurationLabelManual && manualDuration ? manualDuration : autoDurationLabel;
 
   return {
     safeAreaSqm,
@@ -362,13 +630,24 @@ export function calculateProposalFinancials(
     subtotalBeforeDiscount,
     discountAmount,
     discountEffectivePercent,
+    calculatedTotalBeforeCustomStages,
     finalTotal,
+    hasCustomStageAmounts,
     effectiveRatePerSqm,
+    measurementMode,
+    measurementAmount,
     measurementAdvance,
+    measurementPaidAmount,
+    measurementDurationValue,
+    measurementDurationUnit,
+    measurementDurationFormatted,
     advanceOverflowApplied,
     stages,
+    stageShareSummary,
     totalPayableStages,
     totalWorkingDays,
+    autoDurationLabel,
+    effectiveDurationLabel,
   };
 }
 
@@ -389,14 +668,12 @@ export function calculateRecommendedDiscount(
   const fotLimitPercent = Math.max(10, Math.min(90, Number(fotLimitPercentInput) || 45));
   const fotLimitRatio = fotLimitPercent / 100;
 
-  // Production FOT estimate: custom override if specified, else realistic 34% studio production norm
   const customFot = Number(proposal.estimatedFotCost);
   const isFotAutoEstimated = !(Number.isFinite(customFot) && customFot > 0);
   const estimatedFotCost = isFotAutoEstimated
     ? Math.max(0, Math.round(B * 0.34))
     : Math.max(0, Math.round(customFot));
 
-  // Printing 2 albums A3 + logistics overhead (~4% of base subtotal, min 5 000 ₽ when B > 0)
   const estimatedOverheadCost = B > 0 ? Math.max(5000, Math.round(B * 0.04)) : 0;
 
   const currentContract = Math.max(0, fin.finalTotal);
@@ -406,11 +683,9 @@ export function calculateRecommendedDiscount(
     currentContract > 0 ? (currentMarginAmount / currentContract) * 100 : 0;
   const isCurrentOverFotLimit = currentContract > 0 && currentFotPercent > fotLimitPercent;
 
-  // Floor contract required to keep FOT <= fotLimitPercent (default 45%)
   const minContractForFot = fotLimitRatio > 0 ? estimatedFotCost / fotLimitRatio : B;
   const maxDiscountByFot = Math.max(0, Math.floor(B - minContractForFot));
 
-  // Floor contract required to preserve healthy >= 45% margin after FOT & print/logistics
   const targetMarginFloor = 0.45;
   const minContractForMargin = (estimatedFotCost + estimatedOverheadCost) / (1 - targetMarginFloor);
   const maxDiscountByMargin = Math.max(0, Math.floor(B - minContractForMargin));
@@ -419,7 +694,6 @@ export function calculateRecommendedDiscount(
   const maxSafeDiscountPercent =
     B > 0 ? Math.max(0, Math.floor((maxSafeDiscountRub / B) * 1000) / 10) : 0;
 
-  // Comfortable recommended discount (~75% of max safe ceiling, cleanly rounded)
   const rawRecommended = Math.max(0, maxSafeDiscountRub * 0.75);
   const recommendedDiscountRub =
     rawRecommended >= 2000
@@ -485,6 +759,7 @@ export function createNewProposalDraft(
 ): CommercialProposal {
   const today = getTodayIso();
   const preset = PROPOSAL_TARIFFS.full;
+  const template: ProposalPaymentTemplate = '3-stage-30-50-20';
   return {
     id: createId('kp'),
     number: generateNextProposalNumber(existing),
@@ -506,25 +781,32 @@ export function createNewProposalDraft(
     extraOptions: createDefaultExtraOptions(),
     deductMeasurementAdvance: true,
     measurementAdvanceAmount: 10000,
-    paymentTemplate: '3-stage-30-50-20',
+    measurementMode: 'deduct',
+    measurementDurationValue: 3,
+    measurementDurationUnit: 'working_days',
+    paymentTemplate: template,
     stageWorkingDays: [...preset.defaultWorkingDays3],
-    durationLabel: getDefaultDurationLabel('3-stage-30-50-20'),
+    stageDurationUnits: getDefaultStageUnits(template),
+    stageTitles: getDefaultStageTitles(template),
+    durationLabel: getDefaultDurationLabel(template, 'full'),
+    isDurationLabelManual: false,
     outsideProjectItems: [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
     whatsMoreItems: [...DEFAULT_WHATS_MORE_ITEMS],
     bonusText: DEFAULT_BONUS_TEXT,
     handoverItems: [...DEFAULT_HANDOVER_ITEMS],
     albumFormat: DEFAULT_HANDOVER_ITEMS[0],
+    showSignatureBlock: false,
     studioPhone: '',
     studioEmail: '',
     directorName: (studioName || '').trim(),
-    extraNotes:
-      'Сроки указаны в рабочих днях без учёта времени согласования этапов со стороны Заказчика.',
+    extraNotes: '',
   };
 }
 
 export function createSampleProposal(studioName?: string): CommercialProposal {
   const today = getTodayIso();
   const preset = PROPOSAL_TARIFFS.full;
+  const template: ProposalPaymentTemplate = '3-stage-30-50-20';
   return {
     id: 'kp_sample_aura',
     number: `КП-${new Date().getFullYear()}-01`,
@@ -548,25 +830,32 @@ export function createSampleProposal(studioName?: string): CommercialProposal {
     ),
     deductMeasurementAdvance: true,
     measurementAdvanceAmount: 10000,
-    paymentTemplate: '3-stage-30-50-20',
+    measurementMode: 'deduct',
+    measurementDurationValue: 3,
+    measurementDurationUnit: 'working_days',
+    paymentTemplate: template,
     stageWorkingDays: [...preset.defaultWorkingDays3],
-    durationLabel: getDefaultDurationLabel('3-stage-30-50-20'),
+    stageDurationUnits: getDefaultStageUnits(template),
+    stageTitles: getDefaultStageTitles(template),
+    durationLabel: getDefaultDurationLabel(template, 'full'),
+    isDurationLabelManual: false,
     outsideProjectItems: [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
     whatsMoreItems: [...DEFAULT_WHATS_MORE_ITEMS],
     bonusText: DEFAULT_BONUS_TEXT,
     handoverItems: [...DEFAULT_HANDOVER_ITEMS],
     albumFormat: DEFAULT_HANDOVER_ITEMS[0],
-    studioPhone: '+7 (900) 000-00-00',
-    studioEmail: 'hello@yourstudio.ru',
-    directorName: (studioName || '').trim() || 'Пульс Студии',
+    showSignatureBlock: false,
+    studioPhone: '',
+    studioEmail: '',
+    directorName: (studioName || '').trim(),
     extraNotes:
-      'Аванс за выезд и лазерные обмеры (10 000 ₽) полностью засчитывается в счёт первого этапа при подписании договора.',
+      'Аванс за выезд и лазерные обмеры (10\u00A0000\u00A0₽) полностью засчитывается в счёт 1 этапа.',
   };
 }
 
 /**
  * Converts an approved CommercialProposal into a live Project in Studio Pulse
- * with exact budget, measurement advance deduction, payment schedule, and Gantt stages.
+ * with exact budget, custom stage amounts/percentages, measurement mode, payment schedule, and Gantt stages.
  */
 export function convertProposalToProject(
   proposal: CommercialProposal,
@@ -585,26 +874,37 @@ export function convertProposalToProject(
     .filter(Boolean)
     .join(' · ');
 
-  const hasAdvance =
-    proposal.paymentTemplate === '3-stage-30-50-20' &&
-    proposal.deductMeasurementAdvance &&
-    fin.measurementAdvance > 0;
+  const hasDeductAdvance = fin.measurementMode === 'deduct' && fin.measurementAdvance > 0;
 
-  const paymentStages = buildPaymentStagesForScheme({
+  const basePaymentStages = buildPaymentStagesForScheme({
     scheme: proposal.paymentTemplate,
     contractTotal: fin.finalTotal,
     startDate: today,
-    separateMeasurementFee: hasAdvance,
+    separateMeasurementFee: hasDeductAdvance,
     measurementFeeAmount: fin.measurementAdvance,
   });
 
-  if (hasAdvance && paymentStages.length > 0 && paymentStages[0].title === 'Замеры') {
-    paymentStages[0] = {
-      ...paymentStages[0],
-      isPaid: true,
-      paidDate: today,
-    };
-  }
+  // Preserve exact custom stage amounts & titles when edited in Proposal Builder
+  const offset = hasDeductAdvance ? 1 : 0;
+  const paymentStages = basePaymentStages.map((ps, idx) => {
+    if (hasDeductAdvance && idx === 0 && ps.title === 'Замеры') {
+      return {
+        ...ps,
+        amount: fin.measurementAdvance,
+        isPaid: true,
+        paidDate: today,
+      };
+    }
+    const calcStage = fin.stages[idx - offset];
+    if (calcStage) {
+      return {
+        ...ps,
+        amount: calcStage.payableAmount,
+        sharePercent: calcStage.sharePercent,
+      };
+    }
+    return ps;
+  });
 
   const workStages = createWorkStagesForScheme(
     proposal.paymentTemplate,
@@ -622,10 +922,10 @@ export function convertProposalToProject(
     ratePerSqm: fin.effectiveRatePerSqm || fin.ratePerSqm,
     contractAmount: fin.finalTotal,
     paymentScheme: proposal.paymentTemplate,
-    separateMeasurementFee: hasAdvance,
-    measurementFeeAmount: fin.measurementAdvance,
+    separateMeasurementFee: hasDeductAdvance,
+    measurementFeeAmount: hasDeductAdvance ? fin.measurementAdvance : 0,
     status: 'В работе',
-    clientContact: clientContactLine || 'Контакт клиента не указан',
+    clientContact: clientContactLine || 'Уточняется',
     startDate: today,
     fotLimitPercent: defaultFotLimitPercent || 45,
     links: {

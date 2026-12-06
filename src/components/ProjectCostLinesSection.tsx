@@ -34,6 +34,7 @@ interface ProjectCostLinesSectionProps {
   allProjects: Project[];
   team: TeamMember[];
   finance: ProjectFinanceSummary;
+  canEditPayroll?: boolean;
   onUpdateProject: (updated: Project) => void;
 }
 
@@ -51,6 +52,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
   allProjects,
   team,
   finance,
+  canEditPayroll = true,
   onUpdateProject,
 }) => {
   const costLines = useMemo(
@@ -249,6 +251,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
   }, [monthlySalary, workedUnits, monthlyCapacityUnits]);
 
   const openNewForm = (presetRole?: ProjectCostRole) => {
+    if (!canEditPayroll) return;
     const r = presetRole || 'Дизайнер';
     setEditingId(null);
     setRole(r);
@@ -269,6 +272,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
   };
 
   const startEdit = (line: ProjectCostLine) => {
+    if (!canEditPayroll) return;
     setEditingId(line.id);
     setRole(line.role);
     setAssigneeName(line.assigneeName);
@@ -325,6 +329,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditPayroll) return;
     const isSalary = payMode === 'salary';
     const effBudget = isSalary
       ? previewSalaryBudget
@@ -377,6 +382,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
   };
 
   const handleDeleteLine = (id: string) => {
+    if (!canEditPayroll) return;
     onUpdateProject({
       ...project,
       costLines: costLines.filter((l) => l.id !== id),
@@ -384,6 +390,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
   };
 
   const handleMarkFullyPaid = (line: ProjectCostLine) => {
+    if (!canEditPayroll) return;
     const eff = getCostLineEffectiveBudget(line);
     const isAlreadySettled = line.paidAmount >= eff && eff > 0;
     const todayIso = getTodayIso();
@@ -416,20 +423,22 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
       <div className="flex flex-col justify-between gap-4 border-b border-[#0EA5E9]/14 px-6 py-4 sm:flex-row sm:items-center">
         <div>
           <div className="text-[11px] font-medium text-[#547585]">
-            Только для Руководителя и Помощника · Полный план, сумма «К оплате сейчас», даты выплат и нагрузка по студии
+            Полный план, сумма «К оплате сейчас», даты выплат и нагрузка по студии
           </div>
           <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[#0F2936]">
             Команда и затраты объекта
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={() => openNewForm()}
-          className="btn-pulse flex h-9 items-center gap-1.5 self-start rounded-full px-4 text-xs font-semibold sm:self-auto whitespace-nowrap"
-        >
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
-          Добавить строку затрат
-        </button>
+        {canEditPayroll && (
+          <button
+            type="button"
+            onClick={() => openNewForm()}
+            className="btn-pulse flex h-9 items-center gap-1.5 self-start rounded-full px-4 text-xs font-semibold sm:self-auto whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+            Добавить строку затрат
+          </button>
+        )}
       </div>
 
       {/* Margin & FOT Traffic Light Strip */}
@@ -507,7 +516,7 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
       </div>
 
       {/* Add / Edit Cost Line Form */}
-      {showForm && (
+      {showForm && canEditPayroll && (
         <form
           onSubmit={handleSubmit}
           className="border-b border-[#DDF0F4] bg-[#EEF8FA] p-5"
@@ -917,43 +926,47 @@ export const ProjectCostLinesSection: React.FC<ProjectCostLinesSectionProps> = (
                     </td>
 
                     <td className="px-5 py-3.5 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {effBudget > 0 && (
+                      {canEditPayroll ? (
+                        <div className="flex items-center justify-end gap-1.5">
+                          {effBudget > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkFullyPaid(line)}
+                              className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-[10px] font-semibold transition-all whitespace-nowrap ${
+                                isSettled
+                                  ? 'border-[#99F6E4] bg-[#F0FDFA] text-[#0D9488] hover:bg-white'
+                                  : 'border-[#B5DFE8] bg-white text-[#0F2936] hover:border-[#0D9488] hover:bg-[#0D9488] hover:text-white'
+                              }`}
+                              title={
+                                isSettled
+                                  ? 'Снять отметку полной выплаты'
+                                  : 'Отметить как выплачено 100% сегодняшней датой'
+                              }
+                            >
+                              <CheckCheck className="h-3 w-3" strokeWidth={1.6} />
+                              {isSettled ? 'Оплачено' : 'Выплатить'}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => handleMarkFullyPaid(line)}
-                            className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-[10px] font-semibold transition-all whitespace-nowrap ${
-                              isSettled
-                                ? 'border-[#99F6E4] bg-[#F0FDFA] text-[#0D9488] hover:bg-white'
-                                : 'border-[#B5DFE8] bg-white text-[#0F2936] hover:border-[#0D9488] hover:bg-[#0D9488] hover:text-white'
-                            }`}
-                            title={
-                              isSettled
-                                ? 'Снять отметку полной выплаты'
-                                : 'Отметить как выплачено 100% сегодняшней датой'
-                            }
+                            onClick={() => startEdit(line)}
+                            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] hover:border-[#0284C7] hover:text-[#0284C7]"
+                            aria-label="Редактировать строку"
                           >
-                            <CheckCheck className="h-3 w-3" strokeWidth={1.6} />
-                            {isSettled ? 'Оплачено' : 'Выплатить'}
+                            <Pencil className="h-3 w-3" strokeWidth={1.6} />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => startEdit(line)}
-                          className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] hover:border-[#0284C7] hover:text-[#0284C7]"
-                          aria-label="Редактировать строку"
-                        >
-                          <Pencil className="h-3 w-3" strokeWidth={1.6} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteLine(line.id)}
-                          className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
-                          aria-label="Удалить строку"
-                        >
-                          <Trash2 className="h-3 w-3" strokeWidth={1.6} />
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLine(line.id)}
+                            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0EA5E9]/18 bg-white text-[#547585] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                            aria-label="Удалить строку"
+                          >
+                            <Trash2 className="h-3 w-3" strokeWidth={1.6} />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[10px] text-[#8AAAB8]">Только просмотр</span>
+                      )}
                     </td>
                   </tr>
                 );

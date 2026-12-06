@@ -21,7 +21,7 @@ export function formatCurrency(value: number): string {
   return (
     new Intl.NumberFormat('ru-RU', {
       maximumFractionDigits: 0,
-    }).format(rounded) + ' ₽'
+    }).format(rounded) + '\u00A0₽'
   );
 }
 

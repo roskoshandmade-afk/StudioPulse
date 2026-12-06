@@ -14,6 +14,7 @@ interface ProjectAnalyticsProps {
   project: Project;
   finance: ProjectFinanceSummary;
   defaultFotLimitPercent: number;
+  canEditPlans?: boolean;
   onUpdateProject: (updated: Project) => void;
 }
 
@@ -30,6 +31,7 @@ export const ProjectAnalytics: React.FC<ProjectAnalyticsProps> = ({
   project,
   finance,
   defaultFotLimitPercent,
+  canEditPlans = true,
   onUpdateProject,
 }) => {
   const [showFormulaDetails, setShowFormulaDetails] = useState(true);
@@ -103,6 +105,7 @@ export const ProjectAnalytics: React.FC<ProjectAnalyticsProps> = ({
   const isFotWarning = !finance.isOverFotLimit && fotUsageRatio >= 0.8;
 
   const openPlanEditor = () => {
+    if (!canEditPlans) return;
     const draft: Partial<Record<CostRoleGroup, string>> = {};
     for (const row of comparisonCategories.rows) {
       draft[row.group] = String(Math.round(row.plan));
@@ -113,6 +116,7 @@ export const ProjectAnalytics: React.FC<ProjectAnalyticsProps> = ({
 
   const savePlanBudgets = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditPlans) return;
     const nextBudgets: Partial<Record<CostRoleGroup, number>> = {
       ...(project.plannedCategoryBudgets || {}),
     };
@@ -127,6 +131,7 @@ export const ProjectAnalytics: React.FC<ProjectAnalyticsProps> = ({
   };
 
   const resetPlanBudgets = () => {
+    if (!canEditPlans) return;
     const nextProject = { ...project };
     delete nextProject.plannedCategoryBudgets;
     onUpdateProject(nextProject);
@@ -251,18 +256,20 @@ export const ProjectAnalytics: React.FC<ProjectAnalyticsProps> = ({
               </h2>
             </div>
 
-            <button
-              type="button"
-              onClick={() => (editingPlans ? setEditingPlans(false) : openPlanEditor())}
-              className="flex h-8 items-center gap-1.5 rounded-full border border-[#0EA5E9]/18 bg-white/90 px-3.5 text-[11px] font-medium text-[#0F2936] transition-colors hover:border-[#0D9488] hover:bg-[#F0FDFA] hover:text-[#0D9488] whitespace-nowrap shrink-0"
-            >
-              <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />
-              {editingPlans ? 'Скрыть настройку' : 'Настроить план'}
-            </button>
+            {canEditPlans && (
+              <button
+                type="button"
+                onClick={() => (editingPlans ? setEditingPlans(false) : openPlanEditor())}
+                className="flex h-8 items-center gap-1.5 rounded-full border border-[#0EA5E9]/18 bg-white/90 px-3.5 text-[11px] font-medium text-[#0F2936] transition-colors hover:border-[#0D9488] hover:bg-[#F0FDFA] hover:text-[#0D9488] whitespace-nowrap shrink-0"
+              >
+                <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />
+                {editingPlans ? 'Скрыть настройку' : 'Настроить план'}
+              </button>
+            )}
           </div>
 
           {/* Inline Planned Budget Editor */}
-          {editingPlans && (
+          {editingPlans && canEditPlans && (
             <form
               onSubmit={savePlanBudgets}
               className="mt-4 rounded-xl border border-[#C5E6EC] bg-[#F3FBFD] p-4"

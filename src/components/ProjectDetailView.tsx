@@ -21,6 +21,8 @@ import {
   Project,
   ProjectStatus,
   RolePermissions,
+  StudioNoteEntry,
+  StudioWorkStageTemplate,
   WorkSubStage,
   WorklogEntry,
 } from '../types';
@@ -35,13 +37,22 @@ import { FULL_OWNER_PERMISSIONS } from '../utils/rolesAndBrand';
 import { GanttChart } from './GanttChart';
 import { ProjectAnalytics } from './ProjectAnalytics';
 import { ProjectCostLinesSection } from './ProjectCostLinesSection';
+import { ProjectNotesPanel, ProjectWorkStageTemplateBar } from './ProjectNotesPanel';
 import { ProjectPlanFactCard } from './ProjectPlanFactCard';
 import { WorklogSection } from './WorklogSection';
 
 interface ProjectDetailViewProps {
   data: AppData;
+  studioId: string;
   project: Project;
   permissions?: RolePermissions;
+  workStageTemplates?: StudioWorkStageTemplate[];
+  studioNotes?: StudioNoteEntry[];
+  onSaveWorkStageTemplate?: (tpl: StudioWorkStageTemplate, isNew: boolean) => void;
+  onSaveStudioNote?: (note: StudioNoteEntry, isNew: boolean) => void;
+  onDeleteStudioNote?: (note: StudioNoteEntry) => void;
+  onOpenStudioLibrary?: (tab: 'proposals' | 'stages' | 'notes') => void;
+  onNotify?: (text: string, type?: 'default' | 'error') => void;
   onBack: () => void;
   onUpdateProject: (updated: Project) => void;
   onEditProjectModal: (project: Project) => void;
@@ -66,8 +77,16 @@ function normalizeUrl(url: string): string {
 
 export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   data,
+  studioId,
   project,
   permissions = FULL_OWNER_PERMISSIONS,
+  workStageTemplates = [],
+  studioNotes = [],
+  onSaveWorkStageTemplate,
+  onSaveStudioNote,
+  onDeleteStudioNote,
+  onOpenStudioLibrary,
+  onNotify,
   onBack,
   onUpdateProject,
   onEditProjectModal,
@@ -81,8 +100,17 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   onUpdateExpense,
   onDeleteExpense,
 }) => {
-  const canEdit = permissions.canEditProjects;
+  const isReadOnly = permissions.readOnlyMode;
+  const canEdit = permissions.canEditProjects && !isReadOnly;
   const canViewFinances = permissions.canViewProjectFinances;
+  const canManagePayments = permissions.canManageCashAndPayments && !isReadOnly;
+  const canManagePayroll = permissions.canManagePayroll && !isReadOnly;
+  const canViewGantt = permissions.canViewGanttAndTasks || permissions.canEditProjects;
+  const canExportPdf =
+    canViewFinances && permissions.canEditProposalsAndDocs && !isReadOnly;
+  const notifySafe = (text: string, type: 'default' | 'error' = 'default') => {
+    onNotify?.(text, type);
+  };
 
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
   const [stageTitle, setStageTitle] = useState('');
@@ -106,10 +134,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   };
 
   const handleStatusChange = (status: ProjectStatus) => {
+    if (!canEdit) return;
     onUpdateProject({ ...project, status });
   };
 
   const handleTogglePayment = (stageId: string) => {
+    if (!canManagePayments) return;
     const nextStages = project.paymentStages.map((ps) => {
       if (ps.id !== stageId) return ps;
       const nextPaid = !ps.isPaid;
@@ -123,6 +153,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   };
 
   const handlePaidDateChange = (stageId: string, paidDate: string) => {
+    if (!canManagePayments) return;
     const nextStages = project.paymentStages.map((ps) =>
       ps.id === stageId ? { ...ps, paidDate } : ps
     );
@@ -130,6 +161,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   };
 
   const startEditStage = (ps: PaymentStage) => {
+    if (!canManagePayments) return;
     setAddingStage(false);
     setEditingStageId(ps.id);
     setStageTitle(ps.title);
@@ -138,6 +170,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   };
 
   const startAddStage = () => {
+    if (!canManagePayments) return;
     setEditingStageId(null);
     setAddingStage(true);
     setStageTitle(`Этап ${project.paymentStages.length + 1}. `);
@@ -147,7 +180,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   const saveStageEdit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stageTitle.trim()) return;
+    if (!canManagePayments || !stageTitle.trim()) return;
     const amt = Math.max(0, Number(stageAmount) || 0);
 
     if (addingStage) {
@@ -182,6 +215,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   };
 
   const deletePaymentStage = (stageId: string) => {
+    if (!canManagePayments) return;
     const nextStages = project.paymentStages
       .filter((ps) => ps.id !== stageId)
       .map((ps, idx) => ({ ...ps, order: idx + 1 }));
@@ -190,6 +224,31 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   const handleUpdateWorkStages = (workStages: WorkSubStage[]) => {
     onUpdateProject({ ...project, workStages });
+  };
+
+  const handleApplyWorkStageTemplate = (nextStages: WorkSubStage[], templateName: string) => {
+    onUpdateProject({ ...project, workStages: nextStages });
+    notifySafe(`Применён шаблон этапов «${templateName}» (${nextStages.length} эт.)`);
+  };
+
+  const handleInsertIntoWorkStageNote = (stageId: string, textToAppend: string) => {
+    const cleanText = textToAppend.trim();
+    if (!cleanText) return;
+    const targetStage = (project.workStages || []).find((s) => s.id === stageId);
+    if (!targetStage) {
+      notifySafe('Выберите этап Ганта для вставки заметки', 'error');
+      return;
+    }
+    const nextStages = (project.workStages || []).map((st) => {
+      if (st.id !== stageId) return st;
+      const existing = (st.internalNote || '').trim();
+      return {
+        ...st,
+        internalNote: existing ? `${existing}\n${cleanText}` : cleanText,
+      };
+    });
+    onUpdateProject({ ...project, workStages: nextStages });
+    notifySafe(`Запись добавлена в заметку этапа «${targetStage.title}»`);
   };
 
   return (
@@ -206,7 +265,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canViewFinances && (
+          {canExportPdf && (
             <button
               type="button"
               disabled={exportingPdf}
@@ -453,7 +512,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               Финансы по КП · Этапы оплаты
             </h2>
           </div>
-          {canEdit && (
+          {canManagePayments && (
             <button
               type="button"
               onClick={startAddStage}
@@ -519,7 +578,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         </div>
 
         {/* Inline Add/Edit Stage Form */}
-        {(addingStage || editingStageId) && (
+        {(addingStage || editingStageId) && canManagePayments && (
           <form
             onSubmit={saveStageEdit}
             className="border-b border-[#DDF0F4] bg-[#EEF8FA] px-5 py-4"
@@ -645,14 +704,14 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       <td className="px-4 py-3.5 whitespace-nowrap">
                         <label
                           className={`inline-flex items-center gap-2 ${
-                            canEdit ? 'cursor-pointer' : 'cursor-default'
+                            canManagePayments ? 'cursor-pointer' : 'cursor-default'
                           }`}
                         >
                           <input
                             type="checkbox"
-                            disabled={!canEdit}
+                            disabled={!canManagePayments}
                             checked={ps.isPaid}
-                            onChange={() => canEdit && handleTogglePayment(ps.id)}
+                            onChange={() => canManagePayments && handleTogglePayment(ps.id)}
                             className="h-4 w-4 accent-[#0D9488]"
                           />
                           <span
@@ -668,7 +727,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       </td>
                       <td className="px-4 py-3.5">
                         {ps.isPaid ? (
-                          canEdit ? (
+                          canManagePayments ? (
                             <input
                               type="date"
                               value={ps.paidDate}
@@ -685,7 +744,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        {canEdit && (
+                        {canManagePayments && (
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
@@ -726,18 +785,53 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             allProjects={data.projects}
             team={data.team}
             finance={finance}
+            canEditPayroll={canManagePayroll}
             onUpdateProject={onUpdateProject}
           />
         </>
       )}
 
-      {/* Block 4: Interactive Gantt Chart */}
-      <GanttChart
-        project={project}
-        team={data.team}
-        readOnly={!canEdit}
-        onUpdateWorkStages={handleUpdateWorkStages}
-      />
+      {/* Block 4: Work Stage Templates + Interactive Gantt Chart */}
+      {canViewGantt && (
+        <div className="space-y-3">
+          {onSaveWorkStageTemplate && (
+            <ProjectWorkStageTemplateBar
+              studioId={studioId}
+              project={project}
+              team={data.team}
+              workStageTemplates={workStageTemplates}
+              canEdit={canEdit}
+              onSaveWorkStageTemplate={onSaveWorkStageTemplate}
+              onApplyStages={handleApplyWorkStageTemplate}
+              onOpenLibraryStages={
+                onOpenStudioLibrary ? () => onOpenStudioLibrary('stages') : undefined
+              }
+              onNotify={notifySafe}
+            />
+          )}
+
+          <GanttChart
+            project={project}
+            team={data.team}
+            readOnly={!canEdit}
+            onUpdateWorkStages={handleUpdateWorkStages}
+          />
+        </div>
+      )}
+
+      {/* Block 4.5: Project Notes, Studio Snippets & Links */}
+      {onSaveStudioNote && onDeleteStudioNote && (
+        <ProjectNotesPanel
+          studioId={studioId}
+          project={project}
+          allNotes={studioNotes}
+          canEdit={canEdit || (permissions.canManageSettingsAndRoles && !isReadOnly)}
+          onSaveNote={onSaveStudioNote}
+          onDeleteNote={onDeleteStudioNote}
+          onInsertIntoWorkStageNote={handleInsertIntoWorkStageNote}
+          onNotify={notifySafe}
+        />
+      )}
 
       {/* Block 5: Analytics & Two Charts (ONLY IF canViewProjectFinances) */}
       {canViewFinances && (
@@ -745,12 +839,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           project={project}
           finance={finance}
           defaultFotLimitPercent={data.settings.defaultFotLimitPercent}
+          canEditPlans={canManagePayments || canManagePayroll}
           onUpdateProject={onUpdateProject}
         />
       )}
 
       {/* Block 6: Project Worklog & Direct Expenses */}
-      {(canEdit || canViewFinances) && (
+      {(canViewGantt || canEdit || canViewFinances || canManagePayroll || canManagePayments) && (
         <div className="space-y-3 border-t border-[#C5E6EC] pt-6">
           <div>
             <div className="text-[11px] font-medium text-[#4C6D7C]">Первичные данные</div>

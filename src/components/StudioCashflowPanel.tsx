@@ -30,6 +30,7 @@ import {
 
 interface StudioCashflowPanelProps {
   data: AppData;
+  canManageCash?: boolean;
   onUpdateSettings: (settings: StudioSettings) => void;
   onAddStudioExpense: (expense: StudioExpense) => void;
   onUpdateStudioExpense: (expense: StudioExpense) => void;
@@ -48,6 +49,7 @@ const STUDIO_EXPENSE_CATEGORIES: StudioExpenseCategory[] = [
 
 export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
   data,
+  canManageCash = true,
   onUpdateSettings,
   onAddStudioExpense,
   onUpdateStudioExpense,
@@ -102,6 +104,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
   );
 
   const startEditInitialCash = () => {
+    if (!canManageCash) return;
     setInitialCashInput(String(data.settings?.initialCashBalance ?? 0));
     setInitialCashDateInput(data.settings?.initialCashDate || getTodayIso());
     setEditingInitialCash(true);
@@ -109,6 +112,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
 
   const handleSaveInitialCash = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageCash) return;
     const cleaned = initialCashInput.replace(/\s+/g, '').replace(',', '.');
     const parsed = Number(cleaned);
     const nextBalance = Number.isFinite(parsed) ? Math.round(parsed) : 0;
@@ -121,6 +125,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
   };
 
   const openNewStudioExpense = () => {
+    if (!canManageCash) return;
     setEditingExpenseId(null);
     setExpDate(
       selectedMonth === getCurrentMonthIso() ? getTodayIso() : `${selectedMonth}-01`
@@ -135,6 +140,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
   };
 
   const startEditStudioExpense = (se: StudioExpense) => {
+    if (!canManageCash) return;
     setEditingExpenseId(se.id);
     setExpDate(se.date || getTodayIso());
     setExpCategory(se.category);
@@ -148,6 +154,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
 
   const handleSubmitStudioExpense = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageCash) return;
     const parsedAmount = Math.max(0, Math.round(Number(expAmount.replace(/[^\d.]/g, '')) || 0));
     if (parsedAmount <= 0) return;
 
@@ -213,14 +220,16 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={openNewStudioExpense}
-              className="btn-pulse flex h-8 items-center gap-1 rounded-full px-3.5 text-[11px] font-semibold whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
-              Расход студии
-            </button>
+            {canManageCash && (
+              <button
+                type="button"
+                onClick={openNewStudioExpense}
+                className="btn-pulse flex h-8 items-center gap-1 rounded-full px-3.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                Расход студии
+              </button>
+            )}
           </div>
         </div>
 
@@ -232,7 +241,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
               <span className="text-[11px] font-medium text-[#547585]">
                 Начальный остаток в кассе
               </span>
-              {!editingInitialCash && (
+              {canManageCash && !editingInitialCash && (
                 <button
                   type="button"
                   onClick={startEditInitialCash}
@@ -244,7 +253,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
               )}
             </div>
 
-            {editingInitialCash ? (
+            {canManageCash && editingInitialCash ? (
               <form onSubmit={handleSaveInitialCash} className="mt-2 space-y-2">
                 <input
                   type="text"
@@ -716,13 +725,15 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
                   <span>
                     За {formatMonthLabel(selectedMonth)} прочих расходов студии пока нет.
                   </span>
-                  <button
-                    type="button"
-                    onClick={openNewStudioExpense}
-                    className="font-semibold text-[#0D9488] hover:underline"
-                  >
-                    + Добавить расход студии
-                  </button>
+                  {canManageCash && (
+                    <button
+                      type="button"
+                      onClick={openNewStudioExpense}
+                      className="font-semibold text-[#0D9488] hover:underline"
+                    >
+                      + Добавить расход студии
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-[#DDF0F4]">
@@ -734,7 +745,7 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
                         <th className="px-3 py-2">Статья</th>
                         <th className="px-3 py-2">Статус</th>
                         <th className="px-3 py-2 text-right">Сумма</th>
-                        <th className="px-3 py-2 text-right">Действия</th>
+                        {canManageCash && <th className="px-3 py-2 text-right">Действия</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4F3F7]">
@@ -755,43 +766,57 @@ export const StudioCashflowPanel: React.FC<StudioCashflowPanelProps> = ({
                             )}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateStudioExpense({ ...se, isPaid: !se.isPaid })
-                              }
-                              className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                                se.isPaid
-                                  ? 'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0D9488]'
-                                  : 'border-amber-300 bg-amber-50 text-[#B45309]'
-                              }`}
-                            >
-                              {se.isPaid ? 'Оплачено' : 'План'}
-                            </button>
+                            {canManageCash ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateStudioExpense({ ...se, isPaid: !se.isPaid })
+                                }
+                                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                                  se.isPaid
+                                    ? 'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0D9488]'
+                                    : 'border-amber-300 bg-amber-50 text-[#B45309]'
+                                }`}
+                              >
+                                {se.isPaid ? 'Оплачено' : 'План'}
+                              </button>
+                            ) : (
+                              <span
+                                className={`inline-flex rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                                  se.isPaid
+                                    ? 'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0D9488]'
+                                    : 'border-amber-300 bg-amber-50 text-[#B45309]'
+                                }`}
+                              >
+                                {se.isPaid ? 'Оплачено' : 'План'}
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-[#0F2936] whitespace-nowrap">
                             {formatCurrency(se.amount)}
                           </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => startEditStudioExpense(se)}
-                                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#547585] hover:border-[#0284C7] hover:text-[#0284C7]"
-                                aria-label="Редактировать"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteStudioExpense(se.id)}
-                                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#547585] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
-                                aria-label="Удалить"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </div>
-                          </td>
+                          {canManageCash && (
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditStudioExpense(se)}
+                                  className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#547585] hover:border-[#0284C7] hover:text-[#0284C7]"
+                                  aria-label="Редактировать"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteStudioExpense(se.id)}
+                                  className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#547585] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                                  aria-label="Удалить"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>

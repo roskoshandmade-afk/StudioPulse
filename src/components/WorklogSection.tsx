@@ -65,9 +65,18 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
   onUpdateStudioExpense,
   onDeleteStudioExpense,
 }) => {
-  const canEditWorklog = permissions.canEditProjects || permissions.canManagePayroll;
-  const canViewProjectFinances = permissions.canViewProjectFinances;
-  const canViewStudioCash = permissions.canViewStudioCashAndAnalytics;
+  const isReadOnly = permissions.readOnlyMode;
+  const canEditWorklog =
+    (permissions.canEditProjects || permissions.canManagePayroll) && !isReadOnly;
+  const canViewProjectFinances =
+    permissions.canViewProjectFinances ||
+    permissions.canManagePayroll ||
+    permissions.canManageCashAndPayments;
+  const canEditExpenses =
+    (permissions.canManageCashAndPayments || permissions.canManagePayroll) && !isReadOnly;
+  const canViewStudioCash =
+    permissions.canViewStudioCashAndAnalytics || permissions.canManageCashAndPayments;
+  const canEditStudioExpenses = permissions.canManageCashAndPayments && !isReadOnly;
 
   const [subTab, setSubTab] = useState<'worklog' | 'expenses' | 'studioExpenses'>('worklog');
   const effectiveSubTab: 'worklog' | 'expenses' | 'studioExpenses' =
@@ -203,7 +212,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
 
   const submitWorklog = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!wlProjectId || !wlMemberId) return;
+    if (!canEditWorklog || !wlProjectId || !wlMemberId) return;
 
     const entry: WorklogEntry = {
       id: editingWlId || createId('wl'),
@@ -213,7 +222,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
       date: wlDate || getTodayIso(),
       areaSqm: Math.max(0, Number(wlArea) || 0),
       hours: Math.max(0, Number(wlHours) || 0),
-      pieceworkAmount: Math.max(0, Number(wlPiecework) || 0),
+      pieceworkAmount: canViewProjectFinances ? Math.max(0, Number(wlPiecework) || 0) : 0,
       comment: wlComment.trim(),
     };
 
@@ -227,6 +236,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
   };
 
   const openNewExpense = () => {
+    if (!canEditExpenses) return;
     setEditingExpId(null);
     setExpProjectId(fixedProjectId || data.projects[0]?.id || '');
     setExpDate(getTodayIso());
@@ -237,6 +247,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
   };
 
   const startEditExpense = (exp: DirectExpense) => {
+    if (!canEditExpenses) return;
     setEditingExpId(exp.id);
     setExpProjectId(exp.projectId);
     setExpDate(exp.date);
@@ -248,7 +259,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
 
   const submitExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expProjectId) return;
+    if (!canEditExpenses || !expProjectId) return;
     const expense: DirectExpense = {
       id: editingExpId || createId('exp'),
       projectId: expProjectId,
@@ -267,6 +278,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
   };
 
   const openNewStudioExpense = () => {
+    if (!canEditStudioExpenses) return;
     setEditingStudioExpId(null);
     setSeDate(getTodayIso());
     setSeCategory('Налоги и пороги');
@@ -278,6 +290,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
   };
 
   const startEditStudioExpense = (se: StudioExpense) => {
+    if (!canEditStudioExpenses) return;
     setEditingStudioExpId(se.id);
     setSeDate(se.date || getTodayIso());
     setSeCategory(se.category);
@@ -290,6 +303,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
 
   const submitStudioExpense = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditStudioExpenses) return;
     const parsedAmount = Math.max(0, Math.round(Number(seAmount) || 0));
     if (parsedAmount <= 0) return;
 
@@ -411,7 +425,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
               <Plus className="h-3.5 w-3.5" />
               Внести выработку
             </button>
-          ) : effectiveSubTab === 'expenses' && canViewProjectFinances && canEditWorklog ? (
+          ) : effectiveSubTab === 'expenses' && canEditExpenses ? (
             <button
               type="button"
               disabled={data.projects.length === 0}
@@ -421,7 +435,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
               <Plus className="h-3.5 w-3.5" />
               Добавить чек
             </button>
-          ) : effectiveSubTab === 'studioExpenses' && canViewStudioCash ? (
+          ) : effectiveSubTab === 'studioExpenses' && canEditStudioExpenses ? (
             <button
               type="button"
               onClick={openNewStudioExpense}
@@ -590,7 +604,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
       )}
 
       {/* Add / Edit Direct Expense Form */}
-      {effectiveSubTab === 'expenses' && showExpenseForm && canViewProjectFinances && (
+      {effectiveSubTab === 'expenses' && showExpenseForm && canEditExpenses && (
         <form onSubmit={submitExpense} className="bento-card p-5">
           <div className="flex items-center justify-between border-b border-[#DDF0F4] pb-3">
             <div className="text-sm font-bold text-[#0F2936]">
@@ -694,7 +708,7 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
       )}
 
       {/* Add / Edit Studio Expense Form */}
-      {effectiveSubTab === 'studioExpenses' && showStudioExpForm && canViewStudioCash && (
+      {effectiveSubTab === 'studioExpenses' && showStudioExpForm && canEditStudioExpenses && (
         <form onSubmit={submitStudioExpense} className="bento-card p-5">
           <div className="flex items-center justify-between border-b border-[#DDF0F4] pb-3">
             <div className="text-sm font-bold text-[#0F2936]">
@@ -953,24 +967,26 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
                           {formatCurrency(exp.amount)}
                         </td>
                         <td className="px-5 py-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => startEditExpense(exp)}
-                              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#0284C9] hover:text-[#0284C9]"
-                              aria-label="Редактировать"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteExpense(exp.id)}
-                              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
-                              aria-label="Удалить"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
+                          {canEditExpenses && (
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => startEditExpense(exp)}
+                                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#0284C9] hover:text-[#0284C9]"
+                                aria-label="Редактировать"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteExpense(exp.id)}
+                                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                                aria-label="Удалить"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1028,42 +1044,56 @@ export const WorklogSection: React.FC<WorklogSectionProps> = ({
                         {se.comment && <div className="text-[11px] text-[#6B8B99]">{se.comment}</div>}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateStudioExpense?.({ ...se, isPaid: !se.isPaid })
-                          }
-                          className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                            se.isPaid
-                              ? 'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0D9488]'
-                              : 'border-amber-300 bg-amber-50 text-[#B45309]'
-                          }`}
-                        >
-                          {se.isPaid ? 'Оплачено' : 'План'}
-                        </button>
+                        {canEditStudioExpenses ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateStudioExpense?.({ ...se, isPaid: !se.isPaid })
+                            }
+                            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                              se.isPaid
+                                ? 'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0D9488]'
+                                : 'border-amber-300 bg-amber-50 text-[#B45309]'
+                            }`}
+                          >
+                            {se.isPaid ? 'Оплачено' : 'План'}
+                          </button>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                              se.isPaid
+                                ? 'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0D9488]'
+                                : 'border-amber-300 bg-amber-50 text-[#B45309]'
+                            }`}
+                          >
+                            {se.isPaid ? 'Оплачено' : 'План'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-[#0F2936] whitespace-nowrap">
                         {formatCurrency(se.amount)}
                       </td>
                       <td className="px-5 py-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => startEditStudioExpense(se)}
-                            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#0284C9] hover:text-[#0284C9]"
-                            aria-label="Редактировать"
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteStudioExpense?.(se.id)}
-                            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
-                            aria-label="Удалить"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
+                        {canEditStudioExpenses && (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditStudioExpense(se)}
+                              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#0284C9] hover:text-[#0284C9]"
+                              aria-label="Редактировать"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteStudioExpense?.(se.id)}
+                              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#C5E6EC] bg-white text-[#4C6D7C] hover:border-[#FDA4AF] hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                              aria-label="Удалить"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))

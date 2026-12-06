@@ -265,7 +265,7 @@ export const BrandOnboardingModal: React.FC<BrandOnboardingModalProps> = ({
                 type="text"
                 value={studioContacts}
                 onChange={(e) => setStudioContacts(e.target.value)}
-                placeholder="Например: yourstudio.ru · +7 (900) 000-00-00 · @yourstudio"
+                placeholder="Например: studio.ru · +7 (900) 000-00-00 · @studio"
                 className="h-10 w-full rounded-xl border border-[#B5DFE8] bg-white px-3.5 text-sm text-[#0F2936] placeholder:text-[#94B4C2] focus:border-[#0284C7] focus:outline-none"
               />
             </div>

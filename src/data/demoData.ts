@@ -328,9 +328,9 @@ export function createDemoData(): AppData {
     startDate: getRelativeDate(-46),
     fotLimitPercent: DEFAULT_FOT_LIMIT_PERCENT,
     links: {
-      proposalUrl: 'https://studiopulse.ru/#kp-lazurny',
-      measurementUrl: 'https://studiopulse.ru/#obmer-lazurny',
-      folderUrl: 'https://studiopulse.ru/#folder-lazurny',
+      proposalUrl: '',
+      measurementUrl: '',
+      folderUrl: '',
     },
     teamIds: ['tm_designer', 'tm_visualizer', 'tm_drafter', 'tm_measurer'],
     costLines: [
@@ -584,8 +584,8 @@ export function createDemoData(): AppData {
     startDate: getRelativeDate(-55),
     fotLimitPercent: DEFAULT_FOT_LIMIT_PERCENT,
     links: {
-      proposalUrl: 'https://studiopulse.ru/#kp-sever',
-      measurementUrl: 'https://studiopulse.ru/#obmer-sever',
+      proposalUrl: '',
+      measurementUrl: '',
       folderUrl: '',
     },
     teamIds: ['tm_designer', 'tm_visualizer', 'tm_drafter', 'tm_measurer'],
@@ -812,7 +812,7 @@ export function createDemoData(): AppData {
     startDate: getRelativeDate(-21),
     fotLimitPercent: DEFAULT_FOT_LIMIT_PERCENT,
     links: {
-      proposalUrl: 'https://studiopulse.ru/#kp-scandinavia',
+      proposalUrl: '',
       measurementUrl: '',
       folderUrl: '',
     },

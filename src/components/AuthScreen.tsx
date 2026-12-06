@@ -243,7 +243,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="director@yourstudio.ru"
+                  placeholder="director@studio.ru"
                   className="h-11 w-full rounded-xl border border-[#CBD5E1] bg-white pr-3.5 pl-10 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F172A] focus:ring-2 focus:ring-[#0F172A]/10 focus:outline-none"
                 />
               </div>

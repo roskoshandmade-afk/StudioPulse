@@ -25,18 +25,21 @@ import {
   getCurrentMonthIso,
   getProjectProgress,
 } from '../utils/calculations';
-import { FULL_OWNER_PERMISSIONS } from '../utils/rolesAndBrand';
+import { canSeeAnyProjects, FULL_OWNER_PERMISSIONS } from '../utils/rolesAndBrand';
 import { ArchitecturalDonutChart, DonutSlice } from './ArchitecturalDonutChart';
 
 interface StudioPulseViewProps {
   data: AppData;
   permissions?: RolePermissions;
+  assignedOnlyHint?: string;
+  hasDemoProposals?: boolean;
   onSelectProject: (projectId: string) => void;
   onOpenNewProject: () => void;
   onCreateProposal: () => void;
   onEditProject: (project: Project) => void;
   onDeleteProject: (project: Project) => void;
   onDeleteAllDemo: () => void;
+  onLoadDemo?: () => void;
   onCopyClientLink: (project: Project) => void;
   onUpdateProjectStatus: (projectId: string, status: ProjectStatus) => void;
   onOpenBackup: () => void;
@@ -87,22 +90,27 @@ function getTrafficSignal(level: 'ok' | 'warning' | 'critical') {
 export const StudioPulseView: React.FC<StudioPulseViewProps> = ({
   data,
   permissions = FULL_OWNER_PERMISSIONS,
+  assignedOnlyHint,
+  hasDemoProposals = false,
   onSelectProject,
   onOpenNewProject,
   onCreateProposal,
   onEditProject,
   onDeleteProject,
   onDeleteAllDemo,
+  onLoadDemo,
   onCopyClientLink,
   onUpdateProjectStatus,
   onOpenSpecialist,
 }) => {
-  const canViewProjects = permissions.canViewProjects;
-  const canEditProjects = permissions.canEditProjects;
+  const isReadOnly = permissions.readOnlyMode;
+  const canViewProjects = canSeeAnyProjects(permissions);
+  const canEditProjects = permissions.canEditProjects && !isReadOnly;
   const canViewProjectFinances = permissions.canViewProjectFinances;
   const canViewStudioCash = permissions.canViewStudioCashAndAnalytics;
-  const canManagePayroll = permissions.canManagePayroll;
-  const canUseProposalBuilder = permissions.canUseProposalBuilder;
+  const canManagePayroll =
+    permissions.canViewTeamAndWorkload || permissions.canManagePayroll;
+  const canUseProposalBuilder = permissions.canEditProposalsAndDocs && !isReadOnly;
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('Все');
   const [searchQuery, setSearchQuery] = useState('');
@@ -220,11 +228,11 @@ export const StudioPulseView: React.FC<StudioPulseViewProps> = ({
       </div>
 
       {/* Demo Banner */}
-      {hasDemoProjects && canEditProjects && (
+      {(hasDemoProjects || hasDemoProposals) && canEditProjects && (
         <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[#0EA5E9]/24 bg-white/85 px-4 py-3 text-xs text-[#4C6D7C] sm:flex-row sm:items-center">
           <span>
-            Показаны демо-объекты со схемами 30/50/20 и 50/50 и совмещением ролей. Вы можете
-            очистить их в один клик.
+            В рабочей области есть демонстрационные данные (проекты и/или КП). Вы можете полностью
+            очистить их в один клик и продолжить работу с реальными проектами.
           </span>
           <button
             type="button"
@@ -285,18 +293,42 @@ export const StudioPulseView: React.FC<StudioPulseViewProps> = ({
           <div className="bento-card flex flex-col items-center justify-center px-6 py-10 text-center">
             <p className="text-sm font-semibold text-[#0F2936]">
               {data.projects.length === 0
-                ? 'У вас пока нет активных дизайн-проектов'
+                ? assignedOnlyHint || 'У вас пока нет активных дизайн-проектов'
                 : 'По выбранному фильтру объекты не найдены'}
             </p>
-            {(data.projects.length > 0 || canEditProjects) && (
-              <button
-                type="button"
-                onClick={data.projects.length === 0 ? onOpenNewProject : () => { setStatusFilter('Все'); setSearchQuery(''); }}
-                className="btn-pulse mt-3 rounded-full px-4 py-2 text-xs font-semibold"
-              >
-                {data.projects.length === 0 ? '+ Создать первый объект' : 'Сбросить фильтр'}
-              </button>
+            {data.projects.length === 0 && !assignedOnlyHint && canEditProjects && (
+              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#547585]">
+                Начните с создания первого объекта или загрузите готовый демо-пример, чтобы
+                посмотреть расчёт ФОТ, график Ганта и КП (демо можно удалить в один клик).
+              </p>
             )}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+              {(data.projects.length > 0 || canEditProjects) && (
+                <button
+                  type="button"
+                  onClick={
+                    data.projects.length === 0
+                      ? onOpenNewProject
+                      : () => {
+                          setStatusFilter('Все');
+                          setSearchQuery('');
+                        }
+                  }
+                  className="btn-pulse rounded-full px-4 py-2 text-xs font-semibold"
+                >
+                  {data.projects.length === 0 ? '+ Создать первый объект' : 'Сбросить фильтр'}
+                </button>
+              )}
+              {data.projects.length === 0 && !assignedOnlyHint && canEditProjects && onLoadDemo && (
+                <button
+                  type="button"
+                  onClick={onLoadDemo}
+                  className="rounded-full border border-[#B5DFE8] bg-white px-4 py-2 text-xs font-semibold text-[#0F2936] transition-colors hover:border-[#0284C9] hover:text-[#0284C9]"
+                >
+                  Загрузить демо-пример
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           /* Strictly 2 columns on mobile (360-430px), 3 on lg, 4 on xl — zero overlap */

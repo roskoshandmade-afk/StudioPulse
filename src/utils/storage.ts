@@ -75,19 +75,85 @@ export function createCleanStudioStarterData(studioName?: string): AppData {
   );
 }
 
+export const MAX_BACKUP_BYTES = 15 * 1024 * 1024; // 15 MB safety guard
+
+export interface BackupImportStats {
+  projects: number;
+  team: number;
+  worklogs: number;
+  expenses: number;
+  proposals: number;
+  templates: number;
+  notes: number;
+}
+
+export function isDemoProposal(
+  proposal: { id?: string; objectName?: string } | null | undefined
+): boolean {
+  if (!proposal) return false;
+  const id = String(proposal.id || '');
+  const name = String(proposal.objectName || '');
+  return id.startsWith('kp_demo_') || name.includes('[ДЕМО]');
+}
+
+export function createDemoSampleProposal() {
+  const sample = createSampleProposal();
+  const objectName = sample.objectName.includes('[ДЕМО]')
+    ? sample.objectName
+    : `[ДЕМО] ${sample.objectName}`;
+  return {
+    ...sample,
+    id: sample.id.startsWith('kp_demo_') ? sample.id : 'kp_demo_sample',
+    objectName,
+  };
+}
+
 function createStarterDemo(): AppData {
   const base = createDemoData();
   return (
     normalizeAppData({
       ...base,
       studioExpenses: base.studioExpenses ?? [],
-      proposals: [createSampleProposal()],
+      proposals: [createDemoSampleProposal()],
     }) ?? {
       ...base,
       studioExpenses: [],
-      proposals: [createSampleProposal()],
+      proposals: [createDemoSampleProposal()],
     }
   );
+}
+
+/**
+ * Rebinds all studio-scoped collections in an imported backup to the currently
+ * active studioId so templates, roles, staff, and notes remain visible and strictly
+ * isolated inside the target studio.
+ */
+export function rebindDataToStudio(data: AppData, studioId?: string | null): AppData {
+  const safeStudioId = (studioId || '').trim();
+  if (!safeStudioId) return data;
+  return {
+    ...data,
+    customRoles: (data.customRoles || []).map((role) => ({
+      ...role,
+      studioId: safeStudioId,
+    })),
+    staffMembers: (data.staffMembers || []).map((member) => ({
+      ...member,
+      studioId: safeStudioId,
+    })),
+    proposalTemplates: (data.proposalTemplates || []).map((tpl) => ({
+      ...tpl,
+      studioId: safeStudioId,
+    })),
+    workStageTemplates: (data.workStageTemplates || []).map((tpl) => ({
+      ...tpl,
+      studioId: safeStudioId,
+    })),
+    studioNotes: (data.studioNotes || []).map((note) => ({
+      ...note,
+      studioId: safeStudioId,
+    })),
+  };
 }
 
 export function loadSyncMeta(studioId?: string | null): LocalSyncMeta {
@@ -118,11 +184,12 @@ export function loadSyncMeta(studioId?: string | null): LocalSyncMeta {
   }
 }
 
-export function saveSyncMeta(meta: LocalSyncMeta, studioId?: string | null): void {
+export function saveSyncMeta(meta: LocalSyncMeta, studioId?: string | null): boolean {
   try {
     localStorage.setItem(getStudioSyncMetaKey(studioId), JSON.stringify(meta));
+    return true;
   } catch {
-    // Ignore storage quota errors gracefully
+    return false;
   }
 }
 
@@ -170,7 +237,7 @@ export function loadAppData(studioId?: string | null, studioName?: string): AppD
       Array.isArray(normalized.proposals) && normalized.proposals.length > 0
         ? normalized.proposals
         : normalized.projects.some((p) => p.isDemo)
-        ? [createSampleProposal()]
+        ? [createDemoSampleProposal()]
         : [];
 
     return {
@@ -183,11 +250,12 @@ export function loadAppData(studioId?: string | null, studioName?: string): AppD
   }
 }
 
-export function saveAppData(data: AppData, studioId?: string | null): void {
+export function saveAppData(data: AppData, studioId?: string | null): boolean {
   try {
     localStorage.setItem(getStudioStorageKey(studioId), JSON.stringify(data));
+    return true;
   } catch {
-    // Ignore storage quota errors gracefully
+    return false;
   }
 }
 
@@ -200,6 +268,55 @@ export function clearStudioLocalCache(studioId: string): void {
   }
 }
 
+export function clearLegacyUnscopedCache(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(SYNC_META_KEY);
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function clearStudioSessionArtifacts(
+  studioId?: string | null,
+  clearCachedState = false
+): void {
+  clearLegacyUnscopedCache();
+  try {
+    sessionStorage.removeItem('studio_pulse_onboarding_seen');
+    sessionStorage.removeItem('studio_pulse_active_view');
+  } catch {
+    // Ignore restricted WebView storage errors
+  }
+  if (clearCachedState && studioId && studioId.trim()) {
+    clearStudioLocalCache(studioId);
+  }
+}
+
+export function exportEmergencyCachedBackup(): boolean {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && (key.startsWith('studio_state_') || key === STORAGE_KEY)) {
+        keys.push(key);
+      }
+    }
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const normalized = normalizeAppData(raw);
+      if (normalized) {
+        exportDataToJson(normalized, 'emergency');
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Immediately persists a local user mutation to tenant-isolated localStorage together with
  * exact timestamp, dirty flag (`hasPendingChanges: true`), and incremented `pendingCount`.
@@ -208,7 +325,7 @@ export function saveLocalMutation(
   data: AppData,
   incrementPending = true,
   studioId?: string | null
-): LocalSyncMeta {
+): LocalSyncMeta & { storageSaved: boolean } {
   const prev = loadSyncMeta(studioId);
   const nextMeta: LocalSyncMeta = {
     localUpdatedAt: Date.now(),
@@ -216,9 +333,12 @@ export function saveLocalMutation(
     pendingCount: incrementPending ? prev.pendingCount + 1 : Math.max(1, prev.pendingCount),
     lastSyncedAt: prev.lastSyncedAt,
   };
-  saveAppData(data, studioId);
-  saveSyncMeta(nextMeta, studioId);
-  return nextMeta;
+  const savedData = saveAppData(data, studioId);
+  const savedMeta = saveSyncMeta(nextMeta, studioId);
+  return {
+    ...nextMeta,
+    storageSaved: savedData && savedMeta,
+  };
 }
 
 /**
@@ -256,38 +376,159 @@ export function saveRemoteSnapshot(data: AppData, studioId?: string | null): Loc
   return nextMeta;
 }
 
-export function exportDataToJson(data: AppData): void {
-  const json = JSON.stringify(data, null, 2);
+function sanitizeFilenameSlug(value?: string): string {
+  if (!value) return '';
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9а-яё_-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+}
+
+export function exportDataToJson(data: AppData, studioName?: string): void {
+  const payload = {
+    ...data,
+    backupFormat: 'studio-pulse-v1',
+    exportedAt: new Date().toISOString(),
+  };
+  const json = JSON.stringify(payload, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
+  const slug = sanitizeFilenameSlug(studioName);
   link.href = url;
-  link.download = `studio-pulse-backup-${stamp}.json`;
+  link.download = slug
+    ? `studio-pulse-${slug}-${stamp}.json`
+    : `studio-pulse-backup-${stamp}.json`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+const OPTIONAL_BACKUP_ARRAYS: Array<{ key: string; label: string }> = [
+  { key: 'worklogs', label: 'worklogs (журнал выработки)' },
+  { key: 'expenses', label: 'expenses (расходы проектов)' },
+  { key: 'studioExpenses', label: 'studioExpenses (расходы студии)' },
+  { key: 'proposals', label: 'proposals (коммерческие предложения)' },
+  { key: 'customRoles', label: 'customRoles (роли)' },
+  { key: 'staffMembers', label: 'staffMembers (сотрудники)' },
+  { key: 'proposalTemplates', label: 'proposalTemplates (шаблоны КП)' },
+  { key: 'workStageTemplates', label: 'workStageTemplates (шаблоны этапов)' },
+  { key: 'studioNotes', label: 'studioNotes (заметки и шаблоны текстов)' },
+];
 
 export function parseImportedJson(
   rawText: string
-): { ok: true; data: AppData } | { ok: false; error: string } {
+): { ok: true; data: AppData; stats: BackupImportStats } | { ok: false; error: string } {
   try {
+    if (!rawText || !rawText.trim()) {
+      return { ok: false, error: 'Файл пустой. Выберите корректную резервную копию JSON.' };
+    }
+    if (rawText.length > MAX_BACKUP_BYTES) {
+      return {
+        ok: false,
+        error: 'Файл превышает допустимый размер (15 МБ) и не может быть загружен.',
+      };
+    }
+
     const parsed = JSON.parse(rawText) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, error: 'Файл не является корректным JSON-объектом.' };
+      return { ok: false, error: 'Файл не является корректным JSON-объектом StudioPulse.' };
     }
-    const normalized = normalizeAppData(parsed);
+
+    const record = parsed as Record<string, unknown>;
+    if (!Array.isArray(record.projects) || !Array.isArray(record.team)) {
+      return {
+        ok: false,
+        error:
+          'Неподходящая структура файла: отсутствуют обязательные списки projects или team. Текущие данные не изменены.',
+      };
+    }
+
+    const hasInvalidProjectItem = record.projects.some(
+      (item) => !item || typeof item !== 'object' || Array.isArray(item)
+    );
+    if (hasInvalidProjectItem) {
+      return {
+        ok: false,
+        error: 'Раздел projects содержит повреждённые записи. Текущие данные не изменены.',
+      };
+    }
+
+    const hasInvalidTeamItem = record.team.some(
+      (item) => !item || typeof item !== 'object' || Array.isArray(item)
+    );
+    if (hasInvalidTeamItem) {
+      return {
+        ok: false,
+        error: 'Раздел team содержит повреждённые записи. Текущие данные не изменены.',
+      };
+    }
+
+    for (const { key, label } of OPTIONAL_BACKUP_ARRAYS) {
+      if (record[key] !== undefined && !Array.isArray(record[key])) {
+        return {
+          ok: false,
+          error: `Некорректный формат раздела ${label}. Текущие данные не изменены.`,
+        };
+      }
+    }
+
+    if (
+      record.settings !== undefined &&
+      (typeof record.settings !== 'object' ||
+        record.settings === null ||
+        Array.isArray(record.settings))
+    ) {
+      return {
+        ok: false,
+        error: 'Некорректный формат раздела settings. Текущие данные не изменены.',
+      };
+    }
+
+    if (
+      record.brandSettings !== undefined &&
+      (typeof record.brandSettings !== 'object' ||
+        record.brandSettings === null ||
+        Array.isArray(record.brandSettings))
+    ) {
+      return {
+        ok: false,
+        error: 'Некорректный формат раздела brandSettings. Текущие данные не изменены.',
+      };
+    }
+
+    const normalized = normalizeAppData(record);
     if (!normalized) {
-      return { ok: false, error: 'В файле отсутствуют обязательные разделы projects или team.' };
+      return {
+        ok: false,
+        error: 'Не удалось проверить структуру резервной копии. Текущие данные не изменены.',
+      };
     }
+
     return {
       ok: true,
       data: normalized,
+      stats: {
+        projects: normalized.projects.length,
+        team: normalized.team.length,
+        worklogs: normalized.worklogs.length,
+        expenses: normalized.expenses.length + (normalized.studioExpenses?.length || 0),
+        proposals: normalized.proposals?.length || 0,
+        templates:
+          (normalized.proposalTemplates?.length || 0) +
+          (normalized.workStageTemplates?.length || 0),
+        notes: normalized.studioNotes?.length || 0,
+      },
     };
   } catch {
-    return { ok: false, error: 'Не удалось прочитать JSON. Проверьте формат файла.' };
+    return {
+      ok: false,
+      error: 'Не удалось прочитать JSON: файл повреждён или имеет неверный синтаксис. Текущие данные не изменены.',
+    };
   }
 }
 

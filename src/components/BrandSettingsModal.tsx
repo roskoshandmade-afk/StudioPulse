@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   ImagePlus,
   Palette,
@@ -27,6 +28,7 @@ interface BrandSettingsModalProps {
   open: boolean;
   brandSettings: StudioBrandSettings;
   onSave: (next: StudioBrandSettings, options?: { silent?: boolean }) => void;
+  onOpenStudioLibrary?: () => void;
   onClose: () => void;
   onNotify: (text: string, type?: 'default' | 'error') => void;
 }
@@ -35,6 +37,7 @@ export const BrandSettingsModal: React.FC<BrandSettingsModalProps> = ({
   open,
   brandSettings,
   onSave,
+  onOpenStudioLibrary,
   onClose,
   onNotify,
 }) => {
@@ -343,7 +346,7 @@ export const BrandSettingsModal: React.FC<BrandSettingsModalProps> = ({
                 type="text"
                 value={studioContacts}
                 onChange={(e) => setStudioContacts(e.target.value)}
-                placeholder="Например: yourstudio.ru · +7 (900) 000-00-00 · @yourstudio"
+                placeholder="Например: studio.ru · +7 (900) 000-00-00 · @studio"
                 className="h-10 w-full rounded-xl border border-[#B5DFE8] bg-white px-3 text-sm text-[#0F2936] placeholder:text-[#94B4C2] focus:border-[#0284C7] focus:outline-none"
               />
               <p className="mt-1 text-[11px] text-[#6B8B99]">
@@ -352,6 +355,31 @@ export const BrandSettingsModal: React.FC<BrandSettingsModalProps> = ({
               </p>
             </div>
           </div>
+
+          {onOpenStudioLibrary && (
+            <div className="flex flex-col gap-2.5 rounded-2xl border border-[#0D9488]/22 bg-[#F0FDFA]/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#0F2936]">
+                  Собственные шаблоны и записи студии
+                </div>
+                <p className="mt-0.5 text-[11px] text-[#4C6D7C]">
+                  Настройте шаблоны КП, этапов работ и текстовые заготовки, изолированные для вашей
+                  студии.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenStudioLibrary();
+                }}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[#0D9488]/35 bg-white px-3.5 text-xs font-semibold text-[#0F766E] transition-colors hover:bg-[#0D9488] hover:text-white"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Открыть шаблоны
+              </button>
+            </div>
+          )}
 
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#DDF0F4] pt-4">

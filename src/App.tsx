@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PostgrestError, Session } from '@supabase/supabase-js';
-import { AlertCircle, ArrowDownToLine, LogOut, RefreshCw, WifiOff, X } from 'lucide-react';
+import { AlertCircle, ArrowDownToLine, Eye, LogOut, RefreshCw, WifiOff, X } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { BrandOnboardingModal } from './components/BrandOnboardingModal';
 import { BrandSettingsModal } from './components/BrandSettingsModal';
@@ -14,6 +14,7 @@ import { ProjectDetailView } from './components/ProjectDetailView';
 import { ProjectModal } from './components/ProjectModal';
 import { ProposalBuilderView } from './components/ProposalBuilderView';
 import { StudioCashflowPanel } from './components/StudioCashflowPanel';
+import { StudioLibrarySubTab, StudioLibraryView } from './components/StudioLibraryView';
 import { StudioLogo } from './components/StudioLogo';
 import { StudioPulseView } from './components/StudioPulseView';
 import { SupabaseSettingsModal } from './components/SupabaseSettingsModal';
@@ -32,9 +33,12 @@ import {
   StudioBrandSettings,
   StudioDirectoryItem,
   StudioExpense,
+  StudioNoteEntry,
+  StudioProposalTemplate,
   StudioRole,
   StudioSettings,
   StudioTenantContext,
+  StudioWorkStageTemplate,
   TeamMember,
   UserRole,
   WorklogEntry,
@@ -46,25 +50,39 @@ import {
   generateNextProposalNumber,
 } from './utils/proposals';
 import {
+  applyProposalTemplateToProposal,
+  buildWorkStagesFromTemplate,
+  filterByStudioId,
+  hasProposalManualEdits,
+} from './utils/studioTemplates';
+import {
+  canSeeAnyProjects,
   countEnabledPermissions,
+  filterProjectsForRole,
   FULL_OWNER_PERMISSIONS,
   getActiveStudioRole,
+  getDefaultPermissionsForRoleId,
   getDisplayStudioName,
+  getEffectivePermissions,
   isBrandCustomized,
   normalizeStaffMembers,
   resolveBrandSettings,
   resolveStudioRoles,
+  TOTAL_CAPABILITY_PERMISSIONS,
 } from './utils/rolesAndBrand';
 import {
   buildClientShareUrl,
+  clearStudioSessionArtifacts,
   ClientSnapshot,
   copyToClipboard,
   createCleanStudioStarterData,
+  isDemoProposal,
   loadAppData,
   loadSyncMeta,
   LocalSyncMeta,
   markSyncCompleted,
   parseClientUrlParams,
+  rebindDataToStudio,
   saveLocalMutation,
   saveRemoteSnapshot,
 } from './utils/storage';
@@ -121,22 +139,69 @@ function setOnboardingDeferredInSession(studioId: string, deferred: boolean): vo
   }
 }
 
-function getAllowedTabs(permissions: RolePermissions): WorkspaceTab[] {
+function getDirectorReadOnlyKey(studioId: string): string {
+  return `studio_director_readonly_${studioId}`;
+}
+
+function loadDirectorReadOnlyMode(studioId: string): boolean {
+  try {
+    return localStorage.getItem(getDirectorReadOnlyKey(studioId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveDirectorReadOnlyMode(studioId: string, enabled: boolean): void {
+  try {
+    if (enabled) {
+      localStorage.setItem(getDirectorReadOnlyKey(studioId), '1');
+    } else {
+      localStorage.removeItem(getDirectorReadOnlyKey(studioId));
+    }
+  } catch {
+    // Ignore localStorage restrictions
+  }
+}
+
+function getAllowedTabs(
+  permissions: RolePermissions,
+  isDirectorUser = false
+): WorkspaceTab[] {
   const tabs: WorkspaceTab[] = [];
-  if (permissions.canViewProjects || permissions.canViewStudioCashAndAnalytics) {
+  if (canSeeAnyProjects(permissions) || permissions.canViewStudioCashAndAnalytics) {
     tabs.push('projects');
   }
-  if (permissions.canUseProposalBuilder) {
+  if (
+    permissions.canViewProposals ||
+    permissions.canEditProposalsAndDocs ||
+    permissions.canUseProposalBuilder
+  ) {
     tabs.push('proposals');
   }
   if (
+    permissions.canViewProposals ||
+    permissions.canEditProposalsAndDocs ||
+    permissions.canEditProjects ||
+    permissions.canManageSettingsAndRoles
+  ) {
+    tabs.push('library');
+  }
+  if (
+    permissions.canViewGanttAndTasks ||
     permissions.canEditProjects ||
     permissions.canViewProjectFinances ||
+    permissions.canManageCashAndPayments ||
+    permissions.canManagePayroll ||
     permissions.canViewStudioCashAndAnalytics
   ) {
     tabs.push('worklog');
   }
-  if (permissions.canManagePayroll || permissions.canManageSettingsAndRoles) {
+  if (
+    permissions.canViewTeamAndWorkload ||
+    permissions.canManagePayroll ||
+    permissions.canManageSettingsAndRoles ||
+    isDirectorUser
+  ) {
     tabs.push('team');
   }
   return tabs;
@@ -207,7 +272,10 @@ export default function App() {
   const [role, setRole] = useState<UserRole>(
     urlClientState.isLockedClient ? 'client' : 'director'
   );
+  const [directorReadOnlyMode, setDirectorReadOnlyMode] = useState<boolean>(false);
+  const [previewStaffMemberId, setPreviewStaffMemberId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('projects');
+  const [librarySubTab, setLibrarySubTab] = useState<StudioLibrarySubTab>('proposals');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     urlClientState.projectId
   );
@@ -356,8 +424,16 @@ export default function App() {
     setSelectedSpecialistKey(null);
     setActiveTab('projects');
     setRole('director');
+    setDirectorReadOnlyMode(loadDirectorReadOnlyMode(nextTenant.studioId));
+    setPreviewStaffMemberId(null);
     setLegacyImportState(null);
     setLegacyDismissed(false);
+    setProjectModalOpen(false);
+    setEditingProject(null);
+    setBackupModalOpen(false);
+    setBrandModalOpen(false);
+    setSupabaseModalOpen(false);
+    setConfirmState((s) => ({ ...s, open: false }));
     setSyncStatus(
       isLocalTenant || (typeof navigator !== 'undefined' && !navigator.onLine)
         ? 'offline'
@@ -401,6 +477,8 @@ export default function App() {
     setSelectedProposalId(null);
     setSelectedSpecialistKey(null);
     setRole('director');
+    setDirectorReadOnlyMode(false);
+    setPreviewStaffMemberId(null);
     setActiveTab('projects');
     setLegacyImportState(null);
     setLegacyDismissed(false);
@@ -409,6 +487,7 @@ export default function App() {
     setBackupModalOpen(false);
     setBrandModalOpen(false);
     setSupabaseModalOpen(false);
+    setConfirmState((s) => ({ ...s, open: false }));
   }, []);
 
   const loadSessionAndTenant = useCallback(
@@ -571,6 +650,33 @@ export default function App() {
   }, [authSession, activateTenantContext, notify]);
 
   const handleSignOut = useCallback(async () => {
+    const prevStudioId = tenantRef.current?.studioId || null;
+    const isLocalPrev = Boolean(
+      offlineLocalModeRef.current || (prevStudioId && prevStudioId.startsWith('local_'))
+    );
+
+    if (
+      prevStudioId &&
+      !isLocalPrev &&
+      syncMetaRef.current.hasPendingChanges &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine
+    ) {
+      try {
+        await saveStudioStateRemote(latestDataRef.current, prevStudioId);
+        const syncedMeta = markSyncCompleted(Date.now(), prevStudioId);
+        syncMetaRef.current = syncedMeta;
+      } catch {
+        // Keep unsynced local cache intact if network push fails during sign-out
+      }
+    }
+
+    const stillHasPending = prevStudioId ? loadSyncMeta(prevStudioId).hasPendingChanges : false;
+    if (prevStudioId) {
+      setOnboardingDeferredInSession(prevStudioId, false);
+    }
+    clearStudioSessionArtifacts(prevStudioId, !stillHasPending);
+
     sessionLoadSeqRef.current += 1;
     inFlightSessionUserRef.current = null;
     await signOutFromStudio();
@@ -996,7 +1102,7 @@ export default function App() {
       const prev = latestDataRef.current;
       const next = typeof updater === 'function' ? updater(prev) : updater;
 
-      const nextMeta = saveLocalMutation(next, true, studioId);
+      const { storageSaved, ...nextMeta } = saveLocalMutation(next, true, studioId);
       latestDataRef.current = next;
       syncMetaRef.current = nextMeta;
       realtimeAcceptingRef.current = false;
@@ -1004,9 +1110,16 @@ export default function App() {
       setData(next);
       setSyncMeta(nextMeta);
 
+      if (!storageSaved) {
+        notify(
+          'Локальная память браузера переполнена. Сохраните JSON-копию и проверьте облачную синхронизацию.',
+          'error'
+        );
+      }
+
       schedulePushToCloud();
     },
-    [schedulePushToCloud, urlClientState.isLockedClient]
+    [notify, schedulePushToCloud, urlClientState.isLockedClient]
   );
 
   const handleForcePushLocalToCloud = useCallback(async () => {
@@ -1135,9 +1248,28 @@ export default function App() {
     };
   }, [tenant?.studioId, tenant?.isOwner, urlClientState.isLockedClient]);
 
-  // 4. Browser online / offline event listeners (strict Offline-First recovery)
+  // 4. Browser online / offline / visibilitychange / pagehide + periodic retry (Offline-First queue)
   useEffect(() => {
     if (urlClientState.isLockedClient) return;
+
+    const flushPendingIfOnline = () => {
+      const studioId = tenantRef.current?.studioId;
+      if (
+        !studioId ||
+        offlineLocalModeRef.current ||
+        studioId.startsWith('local_') ||
+        (typeof navigator !== 'undefined' && !navigator.onLine)
+      ) {
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (syncMetaRef.current.hasPendingChanges && !isSyncingRef.current) {
+        void pushLocalChangesToCloud({ force: true });
+      }
+    };
 
     const handleOnline = () => {
       if (!tenantRef.current?.studioId) return;
@@ -1154,14 +1286,44 @@ export default function App() {
       setSyncStatus('offline');
     };
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingIfOnline();
+      }
+    };
+
+    const handlePageHide = () => {
+      flushPendingIfOnline();
+    };
+
+    const retryInterval = window.setInterval(() => {
+      const studioId = tenantRef.current?.studioId;
+      if (
+        !studioId ||
+        offlineLocalModeRef.current ||
+        studioId.startsWith('local_') ||
+        isSyncingRef.current ||
+        !syncMetaRef.current.hasPendingChanges ||
+        (typeof navigator !== 'undefined' && !navigator.onLine)
+      ) {
+        return;
+      }
+      void pushLocalChangesToCloud({ force: true, notifyOfflineFlush: true });
+    }, 20000);
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
+      window.clearInterval(retryInterval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [reconcileWithCloud, urlClientState.isLockedClient]);
+  }, [pushLocalChangesToCloud, reconcileWithCloud, urlClientState.isLockedClient]);
 
   // 5. Protect against closing/reloading tab while unsynced changes or active sync exist
   useEffect(() => {
@@ -1187,23 +1349,117 @@ export default function App() {
     };
   }, [urlClientState.isLockedClient]);
 
-  // Resolved White-Label brand & RBAC roles/staff (backward-compatible with legacy Supabase payloads)
-  const roles = useMemo(() => resolveStudioRoles(data.customRoles), [data.customRoles]);
+  // Resolved White-Label brand & RBAC roles/staff (strictly isolated by active studio_id)
+  const roles = useMemo(
+    () => resolveStudioRoles(data.customRoles, tenant?.studioId),
+    [data.customRoles, tenant?.studioId]
+  );
   const brandSettings = useMemo(
     () => resolveBrandSettings(data.brandSettings),
     [data.brandSettings]
   );
   const staffMembers = useMemo(
-    () => normalizeStaffMembers(data.staffMembers),
-    [data.staffMembers]
+    () => normalizeStaffMembers(data.staffMembers, tenant?.studioId),
+    [data.staffMembers, tenant?.studioId]
+  );
+  // Strictly isolated by active studio_id (never leaks across studios in SaaS or Master Admin switcher)
+  const studioProposalTemplates = useMemo(
+    () => filterByStudioId(data.proposalTemplates, tenant?.studioId),
+    [data.proposalTemplates, tenant?.studioId]
+  );
+  const studioWorkStageTemplates = useMemo(
+    () => filterByStudioId(data.workStageTemplates, tenant?.studioId),
+    [data.workStageTemplates, tenant?.studioId]
+  );
+  const studioNotes = useMemo(
+    () => filterByStudioId(data.studioNotes, tenant?.studioId),
+    [data.studioNotes, tenant?.studioId]
   );
   const activeRole = useMemo(() => getActiveStudioRole(roles, role), [roles, role]);
-  const activePermissions = activeRole.permissions;
-  const allowedTabs = useMemo(() => getAllowedTabs(activePermissions), [activePermissions]);
+  const isDirectorUser = activeRole.id === 'director';
+  const activePermissions = useMemo(
+    () => getEffectivePermissions(activeRole.permissions, isDirectorUser && directorReadOnlyMode),
+    [activeRole.permissions, isDirectorUser, directorReadOnlyMode]
+  );
+  const activeStaffMember = useMemo(() => {
+    if (!previewStaffMemberId) return null;
+    return (
+      staffMembers.find((s) => s.id === previewStaffMemberId && s.roleId === activeRole.id) || null
+    );
+  }, [staffMembers, previewStaffMemberId, activeRole.id]);
+  const roleStaffCandidates = useMemo(
+    () => staffMembers.filter((s) => s.roleId === activeRole.id && s.active),
+    [staffMembers, activeRole.id]
+  );
+
+  // Scope visible projects for roles with "canViewAssignedProjectsOnly"
+  const isAssignedOnlyScope =
+    activePermissions.canViewAssignedProjectsOnly && !activePermissions.canViewProjects;
+  const visibleProjects = useMemo(
+    () =>
+      filterProjectsForRole(
+        data.projects,
+        activePermissions,
+        activeRole,
+        data.team,
+        activeStaffMember
+      ),
+    [data.projects, activePermissions, activeRole, data.team, activeStaffMember]
+  );
+  const visibleProjectIdSet = useMemo(
+    () => new Set(visibleProjects.map((p) => p.id)),
+    [visibleProjects]
+  );
+  const scopedData: AppData = useMemo(() => {
+    if (!isAssignedOnlyScope) return data;
+    return {
+      ...data,
+      projects: visibleProjects,
+      worklogs: data.worklogs.filter((w) => visibleProjectIdSet.has(w.projectId)),
+      expenses: data.expenses.filter((e) => visibleProjectIdSet.has(e.projectId)),
+    };
+  }, [data, isAssignedOnlyScope, visibleProjects, visibleProjectIdSet]);
+
+  const allowedTabs = useMemo(
+    () => getAllowedTabs(activePermissions, isDirectorUser),
+    [activePermissions, isDirectorUser]
+  );
   const effectiveTab: WorkspaceTab | null = useMemo(() => {
     if (allowedTabs.includes(activeTab)) return activeTab;
     return allowedTabs[0] || null;
   }, [allowedTabs, activeTab]);
+
+  // Director self-service Read-Only Mode toggle (always works, even offline or while locked)
+  const handleToggleDirectorReadOnly = useCallback(() => {
+    setDirectorReadOnlyMode((prev) => {
+      const next = !prev;
+      if (tenantRef.current?.studioId) {
+        saveDirectorReadOnlyMode(tenantRef.current.studioId, next);
+      }
+      notify(
+        next
+          ? 'Включён режим «Только просмотр» — правки скрыты и заблокированы'
+          : 'Режим редактирования восстановлен'
+      );
+      return next;
+    });
+  }, [notify]);
+
+  // Action-level permission gate (enforced inside every mutation handler, not only in UI)
+  const assertCan = useCallback(
+    (allowed: boolean, deniedMessage?: string): boolean => {
+      if (activePermissions.readOnlyMode) {
+        notify('Включён режим «Только просмотр» — изменения заблокированы', 'error');
+        return false;
+      }
+      if (!allowed) {
+        notify(deniedMessage || 'Недостаточно прав для выполнения этого действия', 'error');
+        return false;
+      }
+      return true;
+    },
+    [activePermissions.readOnlyMode, notify]
+  );
 
   // First-login White-Label onboarding wizard: triggers once initial cloud sync resolves for unconfigured studios
   const showBrandOnboarding = Boolean(
@@ -1211,6 +1467,7 @@ export default function App() {
       tenant &&
       activeRole.id !== 'client' &&
       activePermissions.canManageSettingsAndRoles &&
+      !activePermissions.readOnlyMode &&
       initialCloudReadyStudioId === tenant.studioId &&
       !isBrandCustomized(brandSettings) &&
       !brandModalOpen &&
@@ -1248,14 +1505,24 @@ export default function App() {
     if (effectiveTab && effectiveTab !== activeTab) {
       setActiveTab(effectiveTab);
     }
-    if (!activePermissions.canViewProjects && selectedProjectId) {
+    if (
+      selectedProjectId &&
+      (!canSeeAnyProjects(activePermissions) || !visibleProjectIdSet.has(selectedProjectId))
+    ) {
       setSelectedProjectId(null);
     }
-  }, [activeRole.id, activeTab, effectiveTab, activePermissions.canViewProjects, selectedProjectId]);
+  }, [
+    activeRole.id,
+    activeTab,
+    effectiveTab,
+    activePermissions,
+    selectedProjectId,
+    visibleProjectIdSet,
+  ]);
 
   const selectedProject = useMemo(
-    () => data.projects.find((p) => p.id === selectedProjectId) || null,
-    [data.projects, selectedProjectId]
+    () => visibleProjects.find((p) => p.id === selectedProjectId) || null,
+    [visibleProjects, selectedProjectId]
   );
 
   const clientPreviewProject = useMemo(() => {
@@ -1265,9 +1532,17 @@ export default function App() {
 
   const handleCopyClientLink = useCallback(
     async (projectOverride?: Project) => {
-      const target = projectOverride || selectedProject || data.projects[0];
+      if (!canSeeAnyProjects(activePermissions)) {
+        notify('Недостаточно прав для формирования ссылки для клиента', 'error');
+        return;
+      }
+      const target = projectOverride || selectedProject || visibleProjects[0];
       if (!target) {
         notify('Создайте проект, чтобы сформировать ссылку для клиента', 'error');
+        return;
+      }
+      if (isAssignedOnlyScope && !visibleProjectIdSet.has(target.id)) {
+        notify('Нет доступа к выбранному проекту', 'error');
         return;
       }
       const studioId = tenantRef.current?.studioId;
@@ -1283,11 +1558,26 @@ export default function App() {
         notify('Не удалось скопировать ссылку автоматически', 'error');
       }
     },
-    [selectedProject, data.projects, notify]
+    [
+      activePermissions,
+      isAssignedOnlyScope,
+      visibleProjectIdSet,
+      selectedProject,
+      visibleProjects,
+      notify,
+    ]
   );
 
   const handleExportPdf = useCallback(
     async (target: Project | ClientSnapshot) => {
+      if (
+        !urlClientState.isLockedClient &&
+        activeRole.id !== 'client' &&
+        !activePermissions.canEditProposalsAndDocs
+      ) {
+        notify('Недостаточно прав для выгрузки документов в PDF', 'error');
+        return;
+      }
       try {
         const pdfBrand = urlClientState.isLockedClient
           ? resolveBrandSettings(guestRpcState.brandSettings || guestRpcState.project?.brandSettings)
@@ -1305,6 +1595,8 @@ export default function App() {
     },
     [
       urlClientState.isLockedClient,
+      activeRole.id,
+      activePermissions.canEditProposalsAndDocs,
       guestRpcState.brandSettings,
       guestRpcState.project,
       brandSettings,
@@ -1314,8 +1606,11 @@ export default function App() {
 
   // Import Legacy Unassigned Data (`id = 'main'`, `studio_id IS NULL`) into current studio
   const handleImportLegacyData = () => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для импорта данных')) {
+      return;
+    }
     if (!legacyImportState?.data) return;
-    const legacy = legacyImportState.data;
+    const legacy = rebindDataToStudio(legacyImportState.data, tenantRef.current?.studioId);
     applyLocalChange((prev) => ({
       ...legacy,
       brandSettings: prev.brandSettings?.customLogoDataUrl
@@ -1334,6 +1629,9 @@ export default function App() {
     nextBrand: StudioBrandSettings,
     options?: { silent?: boolean }
   ) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для изменения бренда')) {
+      return;
+    }
     const normalized = resolveBrandSettings(nextBrand);
     const displayName = getDisplayStudioName(normalized);
     applyLocalChange((prev) => ({
@@ -1357,21 +1655,32 @@ export default function App() {
     }
   };
 
-  // RBAC Custom Roles & Staff Members CRUD
+  // RBAC Custom Roles & Staff Members CRUD (strictly studio_id isolated)
   const handleAddRole = (nextRole: StudioRole) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для создания ролей')) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId;
     applyLocalChange((prev) => {
-      const currentRoles = resolveStudioRoles(prev.customRoles);
+      const currentRoles = resolveStudioRoles(prev.customRoles, activeStudioId);
       return {
         ...prev,
-        customRoles: [...currentRoles, { ...nextRole, isSystem: false }],
+        customRoles: [
+          ...currentRoles,
+          { ...nextRole, isSystem: false, studioId: activeStudioId },
+        ],
       };
     });
     notify(`Создана роль «${nextRole.name}»`);
   };
 
   const handleUpdateRole = (updatedRole: StudioRole) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для настройки ролей')) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId;
     applyLocalChange((prev) => {
-      const currentRoles = resolveStudioRoles(prev.customRoles);
+      const currentRoles = resolveStudioRoles(prev.customRoles, activeStudioId);
       return {
         ...prev,
         customRoles: currentRoles.map((r) => {
@@ -1381,12 +1690,14 @@ export default function App() {
               ...r,
               name: updatedRole.name.trim() || r.name,
               isSystem: true,
+              studioId: activeStudioId,
               permissions: { ...FULL_OWNER_PERMISSIONS },
             };
           }
           return {
             ...updatedRole,
             isSystem: r.isSystem,
+            studioId: activeStudioId,
           };
         }),
       };
@@ -1394,7 +1705,34 @@ export default function App() {
     notify(`Права роли «${updatedRole.name}» обновлены`);
   };
 
+  const handleResetRoleToPreset = (targetRole: StudioRole) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для сброса пресета')) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId;
+    const presetPerms = getDefaultPermissionsForRoleId(targetRole.id, targetRole.presetId);
+    applyLocalChange((prev) => {
+      const currentRoles = resolveStudioRoles(prev.customRoles, activeStudioId);
+      return {
+        ...prev,
+        customRoles: currentRoles.map((r) =>
+          r.id === targetRole.id
+            ? {
+                ...r,
+                studioId: activeStudioId,
+                permissions: r.id === 'director' ? { ...FULL_OWNER_PERMISSIONS } : presetPerms,
+              }
+            : r
+        ),
+      };
+    });
+    notify(`Права роли «${targetRole.name}» сброшены к базовому пресету`);
+  };
+
   const requestDeleteRole = (targetRole: StudioRole) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для удаления ролей')) {
+      return;
+    }
     if (targetRole.isSystem || targetRole.id === 'director') {
       notify('Системную роль нельзя удалить', 'error');
       return;
@@ -1406,8 +1744,10 @@ export default function App() {
       confirmLabel: 'Удалить роль',
       danger: true,
       onConfirm: () => {
+        if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
+        const activeStudioId = tenantRef.current?.studioId;
         applyLocalChange((prev) => {
-          const currentRoles = resolveStudioRoles(prev.customRoles);
+          const currentRoles = resolveStudioRoles(prev.customRoles, activeStudioId);
           const nextRoles = currentRoles.filter((r) => r.id !== targetRole.id);
           const nextStaff = (prev.staffMembers || []).map((s) =>
             s.roleId === targetRole.id ? { ...s, roleId: 'assistant' } : s
@@ -1420,6 +1760,7 @@ export default function App() {
         });
         if (role === targetRole.id) {
           setRole('director');
+          setPreviewStaffMemberId(null);
         }
         setConfirmState((s) => ({ ...s, open: false }));
         notify(`Роль «${targetRole.name}» удалена`);
@@ -1428,22 +1769,35 @@ export default function App() {
   };
 
   const handleAddStaffMember = (staff: StaffMember) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для добавления сотрудников')) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId;
     applyLocalChange((prev) => ({
       ...prev,
-      staffMembers: [staff, ...(prev.staffMembers || [])],
+      staffMembers: [{ ...staff, studioId: activeStudioId }, ...(prev.staffMembers || [])],
     }));
     notify(`Сотрудник «${staff.name}» добавлен`);
   };
 
   const handleUpdateStaffMember = (staff: StaffMember) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для изменения профиля сотрудника')) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId;
     applyLocalChange((prev) => ({
       ...prev,
-      staffMembers: (prev.staffMembers || []).map((s) => (s.id === staff.id ? staff : s)),
+      staffMembers: (prev.staffMembers || []).map((s) =>
+        s.id === staff.id ? { ...staff, studioId: activeStudioId } : s
+      ),
     }));
     notify(`Профиль «${staff.name}» обновлён`);
   };
 
   const requestDeleteStaffMember = (staff: StaffMember) => {
+    if (!assertCan(activePermissions.canManageSettingsAndRoles, 'Недостаточно прав для удаления сотрудников')) {
+      return;
+    }
     setConfirmState({
       open: true,
       title: 'Удалить сотрудника?',
@@ -1451,18 +1805,29 @@ export default function App() {
       confirmLabel: 'Удалить',
       danger: true,
       onConfirm: () => {
+        if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
         applyLocalChange((prev) => ({
           ...prev,
           staffMembers: (prev.staffMembers || []).filter((s) => s.id !== staff.id),
         }));
+        if (previewStaffMemberId === staff.id) {
+          setPreviewStaffMemberId(null);
+        }
         setConfirmState((s) => ({ ...s, open: false }));
         notify(`Сотрудник «${staff.name}» удалён`);
       },
     });
   };
 
-  // Project CRUD
+  // Project CRUD (action-level permission enforcement per slice)
   const handleSaveProject = (project: Project, isNew: boolean) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для создания или редактирования проектов')) {
+      return;
+    }
+    if (!isNew && isAssignedOnlyScope && !visibleProjectIdSet.has(project.id)) {
+      notify('Нет доступа к редактированию этого проекта', 'error');
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       projects: isNew
@@ -1479,6 +1844,64 @@ export default function App() {
   };
 
   const handleUpdateProject = (updated: Project) => {
+    if (activePermissions.readOnlyMode) {
+      assertCan(false);
+      return;
+    }
+    if (isAssignedOnlyScope && !visibleProjectIdSet.has(updated.id)) {
+      notify('Нет доступа к этому проекту', 'error');
+      return;
+    }
+    const prevProject = latestDataRef.current.projects.find((p) => p.id === updated.id);
+    if (!prevProject) return;
+
+    const paymentStagesChanged =
+      JSON.stringify(prevProject.paymentStages || []) !==
+      JSON.stringify(updated.paymentStages || []);
+    const costLinesChanged =
+      JSON.stringify(prevProject.costLines || []) !== JSON.stringify(updated.costLines || []);
+    const plannedBudgetsChanged =
+      JSON.stringify(prevProject.plannedCategoryBudgets || {}) !==
+      JSON.stringify(updated.plannedCategoryBudgets || {});
+
+    const stripFinanceSlices = (p: Project) => ({
+      ...p,
+      paymentStages: undefined,
+      costLines: undefined,
+      plannedCategoryBudgets: undefined,
+    });
+    const coreProjectChanged =
+      JSON.stringify(stripFinanceSlices(prevProject)) !==
+      JSON.stringify(stripFinanceSlices(updated));
+
+    if (
+      paymentStagesChanged &&
+      !assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для управления оплатами этапов')
+    ) {
+      return;
+    }
+    if (
+      costLinesChanged &&
+      !assertCan(activePermissions.canManagePayroll, 'Недостаточно прав для редактирования ФОТ и выплат команде')
+    ) {
+      return;
+    }
+    if (
+      plannedBudgetsChanged &&
+      !assertCan(
+        activePermissions.canManageCashAndPayments || activePermissions.canManagePayroll,
+        'Недостаточно прав для редактирования плановых бюджетов'
+      )
+    ) {
+      return;
+    }
+    if (
+      coreProjectChanged &&
+      !assertCan(activePermissions.canEditProjects, 'Недостаточно прав для редактирования этапов и параметров проекта')
+    ) {
+      return;
+    }
+
     applyLocalChange((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === updated.id ? updated : p)),
@@ -1486,6 +1909,13 @@ export default function App() {
   };
 
   const handleQuickStatusChange = (projectId: string, status: ProjectStatus) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для смены статуса проекта')) {
+      return;
+    }
+    if (isAssignedOnlyScope && !visibleProjectIdSet.has(projectId)) {
+      notify('Нет доступа к этому проекту', 'error');
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? { ...p, status } : p)),
@@ -1494,6 +1924,9 @@ export default function App() {
   };
 
   const requestDeleteProject = (project: Project) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для удаления проекта')) {
+      return;
+    }
     setConfirmState({
       open: true,
       title: 'Удалить объект?',
@@ -1501,6 +1934,7 @@ export default function App() {
       confirmLabel: 'Удалить проект',
       danger: true,
       onConfirm: () => {
+        if (!assertCan(activePermissions.canEditProjects)) return;
         applyLocalChange((prev) => ({
           ...prev,
           projects: prev.projects.filter((p) => p.id !== project.id),
@@ -1516,31 +1950,103 @@ export default function App() {
     });
   };
 
+  const buildTaggedDemoProposal = () => {
+    const raw = createSampleProposal(getDisplayStudioName(brandSettings));
+    return {
+      ...raw,
+      id: 'kp_demo_sample',
+      objectName: raw.objectName.includes('[ДЕМО]') ? raw.objectName : `[ДЕМО] ${raw.objectName}`,
+    };
+  };
+
+  const handleLoadDemoData = () => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для загрузки демо-примера')) {
+      return;
+    }
+    const demoBundle = createDemoData();
+    const demoProposal = buildTaggedDemoProposal();
+    applyLocalChange((prev) => {
+      const existingRealProjects = prev.projects.filter(
+        (p) => !p.isDemo && !p.name.includes('[ДЕМО]')
+      );
+      const existingRealIds = new Set(existingRealProjects.map((p) => p.id));
+      const existingRealProposals = (prev.proposals || []).filter((pr) => !isDemoProposal(pr));
+      const existingTeamIds = new Set(prev.team.map((m) => m.id));
+      const mergedTeam = [
+        ...prev.team,
+        ...demoBundle.team.filter((m) => !existingTeamIds.has(m.id)),
+      ];
+      return {
+        ...prev,
+        team: mergedTeam,
+        projects: [...demoBundle.projects, ...existingRealProjects],
+        worklogs: [
+          ...demoBundle.worklogs,
+          ...prev.worklogs.filter((w) => existingRealIds.has(w.projectId)),
+        ],
+        expenses: [
+          ...demoBundle.expenses,
+          ...prev.expenses.filter((e) => existingRealIds.has(e.projectId)),
+        ],
+        proposals: [demoProposal, ...existingRealProposals],
+      };
+    });
+    setSelectedProjectId(null);
+    setSelectedProposalId(demoProposal.id);
+    notify('Загружен демо-пример (проекты и КП). Удалить его можно в один клик');
+  };
+
   const handleDeleteAllDemo = () => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для удаления демо-проектов')) {
+      return;
+    }
     const demoIds = new Set(
       data.projects
         .filter((p) => p.isDemo || p.name.includes('[ДЕМО]'))
         .map((p) => p.id)
     );
+    const remainingProposals = (data.proposals || []).filter((pr) => !isDemoProposal(pr));
     applyLocalChange((prev) => ({
       ...prev,
       projects: prev.projects.filter((p) => !demoIds.has(p.id)),
       worklogs: prev.worklogs.filter((w) => !demoIds.has(w.projectId)),
       expenses: prev.expenses.filter((e) => !demoIds.has(e.projectId)),
+      proposals: (prev.proposals || []).filter((pr) => !isDemoProposal(pr)),
     }));
     if (selectedProjectId && demoIds.has(selectedProjectId)) {
       setSelectedProjectId(null);
     }
-    notify('Демо-шаблон удалён. Можно создавать ваши проекты');
+    setSelectedProposalId((curr) =>
+      curr && remainingProposals.some((p) => p.id === curr)
+        ? curr
+        : remainingProposals[0]?.id || null
+    );
+    notify('Все демо-примеры удалены. Можно создавать ваши проекты');
   };
 
   // Team CRUD
   const handleAddMember = (member: TeamMember) => {
+    if (
+      !assertCan(
+        activePermissions.canManagePayroll || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для добавления должностей и ставок'
+      )
+    ) {
+      return;
+    }
     applyLocalChange((prev) => ({ ...prev, team: [...prev.team, member] }));
     notify(`Добавлена должность: ${member.roleTitle}`);
   };
 
   const handleUpdateMember = (member: TeamMember) => {
+    if (
+      !assertCan(
+        activePermissions.canManagePayroll || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для изменения ставок команды'
+      )
+    ) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       team: prev.team.map((m) => (m.id === member.id ? member : m)),
@@ -1549,6 +2055,14 @@ export default function App() {
   };
 
   const requestDeleteMember = (member: TeamMember) => {
+    if (
+      !assertCan(
+        activePermissions.canManagePayroll || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для удаления должности'
+      )
+    ) {
+      return;
+    }
     setConfirmState({
       open: true,
       title: 'Удалить позицию команды?',
@@ -1556,6 +2070,9 @@ export default function App() {
       confirmLabel: 'Удалить',
       danger: true,
       onConfirm: () => {
+        if (!assertCan(activePermissions.canManagePayroll || activePermissions.canManageSettingsAndRoles)) {
+          return;
+        }
         applyLocalChange((prev) => ({
           ...prev,
           team: prev.team.filter((m) => m.id !== member.id),
@@ -1568,8 +2085,35 @@ export default function App() {
 
   const handleUpdateSettings = (settings: StudioSettings) => {
     const prevSettings = latestDataRef.current.settings;
+    const cashChanged =
+      (prevSettings.initialCashBalance ?? 0) !== (settings.initialCashBalance ?? 0) ||
+      (prevSettings.initialCashDate || '') !== (settings.initialCashDate || '');
+    const fotOrStudioChanged =
+      prevSettings.defaultFotLimitPercent !== settings.defaultFotLimitPercent ||
+      prevSettings.studioName !== settings.studioName;
+
+    if (
+      cashChanged &&
+      !assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для изменения остатка кассы')
+    ) {
+      return;
+    }
+    if (
+      fotOrStudioChanged &&
+      !assertCan(
+        activePermissions.canManageSettingsAndRoles || activePermissions.canManagePayroll,
+        'Недостаточно прав для изменения лимита ФОТ и настроек студии'
+      )
+    ) {
+      return;
+    }
+    if (activePermissions.readOnlyMode) {
+      assertCan(false);
+      return;
+    }
+
     applyLocalChange((prev) => ({ ...prev, settings }));
-    if ((prevSettings.initialCashBalance ?? 0) !== (settings.initialCashBalance ?? 0)) {
+    if (cashChanged) {
       notify('Начальный остаток в кассе обновлён');
     } else {
       notify(`Лимит ФОТ обновлён: ${settings.defaultFotLimitPercent}%`);
@@ -1578,11 +2122,17 @@ export default function App() {
 
   // Worklogs, Direct Project Expenses & Studio Overhead Expenses CRUD
   const handleAddWorklog = (entry: WorklogEntry) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для добавления выработки')) {
+      return;
+    }
     applyLocalChange((prev) => ({ ...prev, worklogs: [entry, ...prev.worklogs] }));
     notify('Запись выработки добавлена');
   };
 
   const handleUpdateWorklog = (entry: WorklogEntry) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для редактирования выработки')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       worklogs: prev.worklogs.map((w) => (w.id === entry.id ? entry : w)),
@@ -1591,6 +2141,9 @@ export default function App() {
   };
 
   const handleDeleteWorklog = (id: string) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для удаления выработки')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       worklogs: prev.worklogs.filter((w) => w.id !== id),
@@ -1599,11 +2152,17 @@ export default function App() {
   };
 
   const handleAddExpense = (expense: DirectExpense) => {
+    if (!assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для добавления расходов')) {
+      return;
+    }
     applyLocalChange((prev) => ({ ...prev, expenses: [expense, ...prev.expenses] }));
     notify('Прямой расход добавлен');
   };
 
   const handleUpdateExpense = (expense: DirectExpense) => {
+    if (!assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для редактирования расходов')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       expenses: prev.expenses.map((e) => (e.id === expense.id ? expense : e)),
@@ -1612,6 +2171,9 @@ export default function App() {
   };
 
   const handleDeleteExpense = (id: string) => {
+    if (!assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для удаления расходов')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       expenses: prev.expenses.filter((e) => e.id !== id),
@@ -1620,6 +2182,9 @@ export default function App() {
   };
 
   const handleAddStudioExpense = (expense: StudioExpense) => {
+    if (!assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для добавления расходов студии')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       studioExpenses: [expense, ...(prev.studioExpenses || [])],
@@ -1628,6 +2193,9 @@ export default function App() {
   };
 
   const handleUpdateStudioExpense = (expense: StudioExpense) => {
+    if (!assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для редактирования расходов студии')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       studioExpenses: (prev.studioExpenses || []).map((e) =>
@@ -1638,6 +2206,9 @@ export default function App() {
   };
 
   const handleDeleteStudioExpense = (id: string) => {
+    if (!assertCan(activePermissions.canManageCashAndPayments, 'Недостаточно прав для удаления расходов студии')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       studioExpenses: (prev.studioExpenses || []).filter((e) => e.id !== id),
@@ -1647,6 +2218,9 @@ export default function App() {
 
   // Commercial Proposals (Конструктор КП) CRUD + 1-click conversion to Project
   const handleCreateProposal = () => {
+    if (!assertCan(activePermissions.canEditProposalsAndDocs, 'Недостаточно прав для создания КП')) {
+      return;
+    }
     const currentProposals = latestDataRef.current.proposals || [];
     const draft = createNewProposalDraft(currentProposals, getDisplayStudioName(brandSettings));
     applyLocalChange((prev) => ({
@@ -1660,6 +2234,9 @@ export default function App() {
   };
 
   const handleDuplicateProposal = (source: CommercialProposal) => {
+    if (!assertCan(activePermissions.canEditProposalsAndDocs, 'Недостаточно прав для копирования КП')) {
+      return;
+    }
     const currentProposals = latestDataRef.current.proposals || [];
     const nextNumber = generateNextProposalNumber(currentProposals);
     const copy: CommercialProposal = {
@@ -1671,6 +2248,9 @@ export default function App() {
       updatedAt: new Date().toISOString(),
       deliverables: [...source.deliverables],
       stageWorkingDays: [...source.stageWorkingDays],
+      stageDurationUnits: source.stageDurationUnits ? [...source.stageDurationUnits] : undefined,
+      stageTitles: source.stageTitles ? [...source.stageTitles] : undefined,
+      customStageAmounts: source.customStageAmounts ? [...source.customStageAmounts] : undefined,
       outsideProjectItems: source.outsideProjectItems ? [...source.outsideProjectItems] : undefined,
       whatsMoreItems: source.whatsMoreItems ? [...source.whatsMoreItems] : undefined,
       handoverItems: source.handoverItems ? [...source.handoverItems] : undefined,
@@ -1685,6 +2265,9 @@ export default function App() {
   };
 
   const handleUpdateProposal = (updated: CommercialProposal) => {
+    if (!assertCan(activePermissions.canEditProposalsAndDocs, 'Недостаточно прав для редактирования КП')) {
+      return;
+    }
     applyLocalChange((prev) => ({
       ...prev,
       proposals: (prev.proposals || []).map((p) => (p.id === updated.id ? updated : p)),
@@ -1692,6 +2275,9 @@ export default function App() {
   };
 
   const requestDeleteProposal = (proposal: CommercialProposal) => {
+    if (!assertCan(activePermissions.canEditProposalsAndDocs, 'Недостаточно прав для удаления КП')) {
+      return;
+    }
     setConfirmState({
       open: true,
       title: 'Удалить коммерческое предложение?',
@@ -1699,6 +2285,7 @@ export default function App() {
       confirmLabel: 'Удалить КП',
       danger: true,
       onConfirm: () => {
+        if (!assertCan(activePermissions.canEditProposalsAndDocs)) return;
         applyLocalChange((prev) => {
           const nextList = (prev.proposals || []).filter((p) => p.id !== proposal.id);
           if (selectedProposalId === proposal.id) {
@@ -1716,6 +2303,14 @@ export default function App() {
   };
 
   const handleConvertProposalToProject = (proposal: CommercialProposal) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs && activePermissions.canEditProjects,
+        'Для перевода КП в проект нужны права на редактирование КП и проектов'
+      )
+    ) {
+      return;
+    }
     const currentSnapshot = latestDataRef.current;
     const currentProposal =
       (currentSnapshot.proposals || []).find((p) => p.id === proposal.id) || proposal;
@@ -1760,6 +2355,380 @@ export default function App() {
     });
 
     notify(`КП согласовано · Создан объект «${nextProject.name}»`);
+  };
+
+  // ============================================================================
+  // STUDIO-ISOLATED TEMPLATES & NOTES CRUD (Proposal templates, Work stages, Notes)
+  // ============================================================================
+  const handleOpenStudioLibrary = useCallback((subTab: StudioLibrarySubTab = 'proposals') => {
+    setLibrarySubTab(subTab);
+    setSelectedProjectId(null);
+    setActiveTab('library');
+  }, []);
+
+  const handleSaveProposalTemplate = (tpl: StudioProposalTemplate, isNew: boolean) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для сохранения шаблонов КП'
+      )
+    ) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId || '';
+    if (!activeStudioId) return;
+    const stamped: StudioProposalTemplate = {
+      ...tpl,
+      studioId: activeStudioId,
+      name: tpl.name.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    applyLocalChange((prev) => {
+      const existing = prev.proposalTemplates || [];
+      const alreadyExists = existing.some((item) => item.id === stamped.id);
+      return {
+        ...prev,
+        proposalTemplates:
+          isNew && !alreadyExists
+            ? [stamped, ...existing]
+            : existing.map((item) => (item.id === stamped.id ? stamped : item)),
+      };
+    });
+    notify(
+      isNew ? `Шаблон КП «${stamped.name}» сохранён` : `Шаблон КП «${stamped.name}» обновлён`
+    );
+  };
+
+  const handleDuplicateProposalTemplate = (tpl: StudioProposalTemplate) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для копирования шаблонов КП'
+      )
+    ) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId || '';
+    if (!activeStudioId) return;
+    const now = new Date().toISOString();
+    const copy: StudioProposalTemplate = {
+      ...tpl,
+      id: createId('kptpl'),
+      studioId: activeStudioId,
+      name: `${tpl.name} (копия)`,
+      stageShares: [...tpl.stageShares],
+      stageDurations: [...tpl.stageDurations],
+      stageDurationUnits: [...tpl.stageDurationUnits],
+      stageTitles: [...tpl.stageTitles],
+      deliverables: [...tpl.deliverables],
+      outsideProjectItems: [...tpl.outsideProjectItems],
+      whatsMoreItems: [...tpl.whatsMoreItems],
+      handoverItems: [...tpl.handoverItems],
+      createdAt: now,
+      updatedAt: now,
+    };
+    applyLocalChange((prev) => ({
+      ...prev,
+      proposalTemplates: [copy, ...(prev.proposalTemplates || [])],
+    }));
+    notify(`Создана копия шаблона КП «${copy.name}»`);
+  };
+
+  const requestDeleteProposalTemplate = (tpl: StudioProposalTemplate) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для удаления шаблонов КП'
+      )
+    ) {
+      return;
+    }
+    setConfirmState({
+      open: true,
+      title: 'Удалить шаблон КП?',
+      description: `Шаблон «${tpl.name}» будет удалён из библиотеки вашей студии. Уже созданные КП не изменятся.`,
+      confirmLabel: 'Удалить шаблон',
+      danger: true,
+      onConfirm: () => {
+        if (
+          !assertCan(
+            activePermissions.canEditProposalsAndDocs || activePermissions.canManageSettingsAndRoles
+          )
+        ) {
+          return;
+        }
+        applyLocalChange((prev) => ({
+          ...prev,
+          proposalTemplates: (prev.proposalTemplates || []).filter((item) => item.id !== tpl.id),
+        }));
+        setConfirmState((s) => ({ ...s, open: false }));
+        notify(`Шаблон КП «${tpl.name}» удалён`);
+      },
+    });
+  };
+
+  const handleApplyProposalTemplateToProposal = (
+    tpl: StudioProposalTemplate,
+    proposalId: string
+  ) => {
+    if (!assertCan(activePermissions.canEditProposalsAndDocs, 'Недостаточно прав для редактирования КП')) {
+      return;
+    }
+    const currentProposals = latestDataRef.current.proposals || [];
+    const target = currentProposals.find((p) => p.id === proposalId);
+    if (!target) {
+      notify('Выбранное КП не найдено', 'error');
+      return;
+    }
+
+    const executeApply = () => {
+      if (!assertCan(activePermissions.canEditProposalsAndDocs)) return;
+      const updatedProposal = applyProposalTemplateToProposal(target, tpl);
+      applyLocalChange((prev) => ({
+        ...prev,
+        proposals: (prev.proposals || []).map((p) =>
+          p.id === updatedProposal.id ? updatedProposal : p
+        ),
+      }));
+      setSelectedProposalId(updatedProposal.id);
+      setSelectedProjectId(null);
+      setActiveTab('proposals');
+      notify(`Шаблон «${tpl.name}» применён к ${updatedProposal.number}`);
+    };
+
+    if (hasProposalManualEdits(target)) {
+      setConfirmState({
+        open: true,
+        title: `Применить шаблон «${tpl.name}» к ${target.number}?`,
+        description:
+          'В этом коммерческом предложении уже есть ручные изменения. Применение шаблона заменит тариф, состав этапов, сроки и условия на значения шаблона.',
+        confirmLabel: 'Применить шаблон',
+        danger: false,
+        onConfirm: () => {
+          executeApply();
+          setConfirmState((s) => ({ ...s, open: false }));
+        },
+      });
+      return;
+    }
+
+    executeApply();
+  };
+
+  const handleSaveWorkStageTemplate = (tpl: StudioWorkStageTemplate, isNew: boolean) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProjects || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для сохранения шаблонов этапов'
+      )
+    ) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId || '';
+    if (!activeStudioId) return;
+    const stamped: StudioWorkStageTemplate = {
+      ...tpl,
+      studioId: activeStudioId,
+      name: tpl.name.trim(),
+      stages: tpl.stages.map((s) => ({ ...s })),
+      updatedAt: new Date().toISOString(),
+    };
+    applyLocalChange((prev) => {
+      const existing = prev.workStageTemplates || [];
+      const alreadyExists = existing.some((item) => item.id === stamped.id);
+      return {
+        ...prev,
+        workStageTemplates:
+          isNew && !alreadyExists
+            ? [stamped, ...existing]
+            : existing.map((item) => (item.id === stamped.id ? stamped : item)),
+      };
+    });
+    notify(
+      isNew
+        ? `Шаблон этапов «${stamped.name}» сохранён`
+        : `Шаблон этапов «${stamped.name}» обновлён`
+    );
+  };
+
+  const handleDuplicateWorkStageTemplate = (tpl: StudioWorkStageTemplate) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProjects || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для копирования шаблонов этапов'
+      )
+    ) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId || '';
+    if (!activeStudioId) return;
+    const now = new Date().toISOString();
+    const copy: StudioWorkStageTemplate = {
+      ...tpl,
+      id: createId('wstpl'),
+      studioId: activeStudioId,
+      name: `${tpl.name} (копия)`,
+      stages: tpl.stages.map((s) => ({ ...s, id: createId('wsi') })),
+      createdAt: now,
+      updatedAt: now,
+    };
+    applyLocalChange((prev) => ({
+      ...prev,
+      workStageTemplates: [copy, ...(prev.workStageTemplates || [])],
+    }));
+    notify(`Создана копия шаблона этапов «${copy.name}»`);
+  };
+
+  const requestDeleteWorkStageTemplate = (tpl: StudioWorkStageTemplate) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProjects || activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для удаления шаблонов этапов'
+      )
+    ) {
+      return;
+    }
+    setConfirmState({
+      open: true,
+      title: 'Удалить шаблон этапов работ?',
+      description: `Шаблон «${tpl.name}» будет удалён. Этапы в существующих проектах останутся без изменений.`,
+      confirmLabel: 'Удалить шаблон',
+      danger: true,
+      onConfirm: () => {
+        if (
+          !assertCan(
+            activePermissions.canEditProjects || activePermissions.canManageSettingsAndRoles
+          )
+        ) {
+          return;
+        }
+        applyLocalChange((prev) => ({
+          ...prev,
+          workStageTemplates: (prev.workStageTemplates || []).filter((item) => item.id !== tpl.id),
+        }));
+        setConfirmState((s) => ({ ...s, open: false }));
+        notify(`Шаблон этапов «${tpl.name}» удалён`);
+      },
+    });
+  };
+
+  const handleApplyWorkStageTemplateToProject = (
+    tpl: StudioWorkStageTemplate,
+    projectId: string
+  ) => {
+    if (!assertCan(activePermissions.canEditProjects, 'Недостаточно прав для изменения этапов проекта')) {
+      return;
+    }
+    const currentSnapshot = latestDataRef.current;
+    const targetProject = currentSnapshot.projects.find((p) => p.id === projectId);
+    if (!targetProject) {
+      notify('Выбранный проект не найден', 'error');
+      return;
+    }
+
+    const executeApply = () => {
+      if (!assertCan(activePermissions.canEditProjects)) return;
+      const nextStages = buildWorkStagesFromTemplate(tpl, targetProject, currentSnapshot.team);
+      applyLocalChange((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === targetProject.id ? { ...p, workStages: nextStages } : p
+        ),
+      }));
+      setSelectedProjectId(targetProject.id);
+      setActiveTab('projects');
+      notify(`Шаблон «${tpl.name}» применён к проекту «${targetProject.name}»`);
+    };
+
+    if ((targetProject.workStages || []).length > 0) {
+      setConfirmState({
+        open: true,
+        title: `Заменить этапы в проекте «${targetProject.name}»?`,
+        description: `В этом проекте уже есть ${targetProject.workStages.length} этапов Ганта. Применение шаблона «${tpl.name}» заменит текущий график работ новыми этапами из шаблона.`,
+        confirmLabel: 'Заменить этапы',
+        danger: false,
+        onConfirm: () => {
+          executeApply();
+          setConfirmState((s) => ({ ...s, open: false }));
+        },
+      });
+      return;
+    }
+
+    executeApply();
+  };
+
+  const handleSaveStudioNote = (note: StudioNoteEntry, isNew: boolean) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs ||
+          activePermissions.canEditProjects ||
+          activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для сохранения записей студии'
+      )
+    ) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId || '';
+    if (!activeStudioId) return;
+    const stamped: StudioNoteEntry = {
+      ...note,
+      studioId: activeStudioId,
+      title: note.title.trim(),
+      content: note.content.trim(),
+      url: note.url?.trim() || '',
+      tag: note.tag.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    applyLocalChange((prev) => {
+      const existing = prev.studioNotes || [];
+      const alreadyExists = existing.some((item) => item.id === stamped.id);
+      return {
+        ...prev,
+        studioNotes:
+          isNew && !alreadyExists
+            ? [stamped, ...existing]
+            : existing.map((item) => (item.id === stamped.id ? stamped : item)),
+      };
+    });
+    notify(isNew ? `Запись «${stamped.title}» сохранена` : `Запись «${stamped.title}» обновлена`);
+  };
+
+  const requestDeleteStudioNote = (note: StudioNoteEntry) => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs ||
+          activePermissions.canEditProjects ||
+          activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для удаления записей студии'
+      )
+    ) {
+      return;
+    }
+    setConfirmState({
+      open: true,
+      title: 'Удалить запись?',
+      description: `Запись «${note.title}» будет удалена из библиотеки вашей студии.`,
+      confirmLabel: 'Удалить запись',
+      danger: true,
+      onConfirm: () => {
+        if (
+          !assertCan(
+            activePermissions.canEditProposalsAndDocs ||
+              activePermissions.canEditProjects ||
+              activePermissions.canManageSettingsAndRoles
+          )
+        ) {
+          return;
+        }
+        applyLocalChange((prev) => ({
+          ...prev,
+          studioNotes: (prev.studioNotes || []).filter((item) => item.id !== note.id),
+        }));
+        setConfirmState((s) => ({ ...s, open: false }));
+        notify(`Запись «${note.title}» удалена`);
+      },
+    });
   };
 
   // ============================================================================
@@ -1910,29 +2879,39 @@ export default function App() {
 
       <Header
         activeRole={activeRole}
+        effectivePermissions={activePermissions}
+        isDirectorUser={isDirectorUser}
+        directorReadOnlyMode={directorReadOnlyMode}
         roles={roles}
         brandSettings={brandSettings}
         tenant={tenant}
         activeTab={effectiveTab || 'projects'}
         selectedProjectName={selectedProject?.name}
-        canCopyClientLink={data.projects.length > 0 && activePermissions.canViewProjects}
+        canCopyClientLink={visibleProjects.length > 0 && canSeeAnyProjects(activePermissions)}
         syncStatus={syncStatus}
         hasPendingChanges={syncMeta.hasPendingChanges}
         pendingCount={syncMeta.pendingCount}
         syncErrorHint={lastSyncError?.humanHint}
+        onToggleDirectorReadOnly={handleToggleDirectorReadOnly}
         onRoleChange={(nextRoleId) => {
           setRole(nextRoleId);
+          setPreviewStaffMemberId(null);
           const nextResolved = getActiveStudioRole(roles, nextRoleId);
+          const nextIsDirector = nextResolved.id === 'director';
+          const nextEffective = getEffectivePermissions(
+            nextResolved.permissions,
+            nextIsDirector && directorReadOnlyMode
+          );
           if (nextResolved.id === 'client') {
             if (!selectedProjectId && data.projects[0]) {
               setSelectedProjectId(data.projects[0].id);
             }
           } else {
-            const nextAllowed = getAllowedTabs(nextResolved.permissions);
+            const nextAllowed = getAllowedTabs(nextEffective, nextIsDirector);
             if (nextAllowed.length > 0 && !nextAllowed.includes(activeTab)) {
               setActiveTab(nextAllowed[0]);
             }
-            if (!nextResolved.permissions.canViewProjects) {
+            if (!canSeeAnyProjects(nextEffective)) {
               setSelectedProjectId(null);
             }
           }
@@ -1945,21 +2924,21 @@ export default function App() {
           }
         }}
         onOpenNewProject={() => {
-          if (!activePermissions.canEditProjects) return;
+          if (!assertCan(activePermissions.canEditProjects)) return;
           setEditingProject(null);
           setProjectModalOpen(true);
         }}
         onCopyClientLink={() => handleCopyClientLink()}
         onOpenBackup={() => {
-          if (!activePermissions.canManageSettingsAndRoles) return;
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
           setBackupModalOpen(true);
         }}
         onOpenBrandSettings={() => {
-          if (!activePermissions.canManageSettingsAndRoles) return;
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
           setBrandModalOpen(true);
         }}
         onOpenSupabaseSettings={() => {
-          if (!activePermissions.canManageSettingsAndRoles) return;
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
           setSupabaseModalOpen(true);
         }}
         onOpenInstallApp={() => setInstallModalOpen(true)}
@@ -1985,63 +2964,97 @@ export default function App() {
         />
       ) : (
         <main className="safe-bottom mx-auto max-w-[1440px] px-3.5 py-5 sm:px-6 sm:py-8 lg:px-8">
-          {/* Legacy Unassigned Record Migration Banner (strictly for studio owners) */}
-          {tenant.isOwner && legacyImportState?.exists && !legacyDismissed && (
-            <div className="no-print mb-5 flex flex-col gap-3 rounded-2xl border border-[#0D9488]/30 bg-gradient-to-r from-[#F0FDFA] to-[#F4FBFD] px-4 py-3.5 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-[#0F2936]">
-                  Обнаружены ранее сохранённые данные студии
+          {/* Legacy Unassigned Record Migration Banner (strictly for studio owners when not read-only) */}
+          {tenant.isOwner &&
+            !activePermissions.readOnlyMode &&
+            legacyImportState?.exists &&
+            !legacyDismissed && (
+              <div className="no-print mb-5 flex flex-col gap-3 rounded-2xl border border-[#0D9488]/30 bg-gradient-to-r from-[#F0FDFA] to-[#F4FBFD] px-4 py-3.5 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#0F2936]">
+                    Обнаружены ранее сохранённые данные студии
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#4C6D7C]">
+                    Найдена нераспределённая база без привязки к студии (объектов:{' '}
+                    <span className="font-mono font-semibold text-[#0F2936]">
+                      {legacyImportState.projectsCount}
+                    </span>
+                    , КП:{' '}
+                    <span className="font-mono font-semibold text-[#0F2936]">
+                      {legacyImportState.proposalsCount}
+                    </span>
+                    ). Вы можете перенести их в рабочее пространство «
+                    {getDisplayStudioName(brandSettings)}».
+                  </p>
                 </div>
-                <p className="mt-0.5 text-xs text-[#4C6D7C]">
-                  Найдена нераспределённая база без привязки к студии (объектов:{' '}
-                  <span className="font-mono font-semibold text-[#0F2936]">
-                    {legacyImportState.projectsCount}
-                  </span>
-                  , КП:{' '}
-                  <span className="font-mono font-semibold text-[#0F2936]">
-                    {legacyImportState.proposalsCount}
-                  </span>
-                  ). Вы можете перенести их в рабочее пространство «
-                  {getDisplayStudioName(brandSettings)}».
-                </p>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleImportLegacyData}
+                    className="btn-pulse inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold"
+                  >
+                    <ArrowDownToLine className="h-3.5 w-3.5" />
+                    Импортировать существующие данные в мою студию
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLegacyDismissed(true)}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#CBD5E1] bg-white text-[#64748B] hover:border-[#0F2936] hover:text-[#0F2936]"
+                    aria-label="Скрыть уведомление об импорте"
+                    title="Скрыть"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleImportLegacyData}
-                  className="btn-pulse inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold"
-                >
-                  <ArrowDownToLine className="h-3.5 w-3.5" />
-                  Импортировать существующие данные в мою студию
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLegacyDismissed(true)}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#CBD5E1] bg-white text-[#64748B] hover:border-[#0F2936] hover:text-[#0F2936]"
-                  aria-label="Скрыть уведомление об импорте"
-                  title="Скрыть"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )}
+            )}
 
-          {/* Active Role Context Line */}
+          {/* Active Role Context Line + Director Read-Only Toggle + Assigned-Only Preview */}
           <div className="no-print mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#0EA5E9]/16 bg-white/75 px-4 py-2 text-xs text-[#547585] backdrop-blur-md">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-gradient-to-r from-[#0D9488] to-[#0EA5E9]" />
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  activePermissions.readOnlyMode
+                    ? 'bg-[#D97706]'
+                    : 'bg-gradient-to-r from-[#0D9488] to-[#0EA5E9]'
+                }`}
+              />
               <span>Режим:</span>
               <span className="font-semibold text-[#0F2936]">{activeRole.name}</span>
               <span className="text-[11px] text-[#547585]">
-                {activeRole.id === 'director'
+                {activePermissions.readOnlyMode
+                  ? '(только просмотр — правки скрыты и заблокированы)'
+                  : isDirectorUser
                   ? '(полный финансовый и операционный доступ)'
-                  : `(активно прав: ${enabledPermCount} из 7)`}
+                  : `(активно прав: ${enabledPermCount} из ${TOTAL_CAPABILITY_PERMISSIONS})`}
               </span>
-              {activeRole.id !== 'director' && (
+              {isAssignedOnlyScope && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#0EA5E9]/25 bg-[#F0F9FF] px-2.5 py-0.5 text-[11px] font-medium text-[#0369A1]">
+                  Свои проекты: {visibleProjects.length} из {data.projects.length}
+                </span>
+              )}
+              {isAssignedOnlyScope && roleStaffCandidates.length > 0 && (
+                <select
+                  aria-label="Предпросмотр от имени сотрудника"
+                  value={previewStaffMemberId || ''}
+                  onChange={(e) => setPreviewStaffMemberId(e.target.value || null)}
+                  className="h-6 rounded-full border border-[#0EA5E9]/25 bg-white px-2.5 text-[11px] font-medium text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                >
+                  <option value="">По роли «{activeRole.name}»</option>
+                  {roleStaffCandidates.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      Сотрудник: {st.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!isDirectorUser && (
                 <button
                   type="button"
-                  onClick={() => setRole('director')}
+                  onClick={() => {
+                    setRole('director');
+                    setPreviewStaffMemberId(null);
+                  }}
                   className="rounded-full border border-[#0D9488]/30 bg-[#F0FDFA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0F766E] transition-colors hover:bg-[#0D9488] hover:text-white"
                 >
                   Вернуться к Руководителю
@@ -2050,7 +3063,22 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {activePermissions.canManageSettingsAndRoles && (
+              {isDirectorUser && (
+                <button
+                  type="button"
+                  onClick={handleToggleDirectorReadOnly}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-semibold transition-colors ${
+                    directorReadOnlyMode
+                      ? 'border-amber-300 bg-amber-50 text-[#B45309] hover:bg-amber-100'
+                      : 'border-[#0EA5E9]/20 bg-white/90 text-[#4C6D7C] hover:border-amber-300 hover:text-[#B45309]'
+                  }`}
+                  title="Переключить режим «Только просмотр» для безопасного просмотра аналитики и отчётов без риска случайных правок"
+                >
+                  <Eye className="h-3 w-3" />
+                  {directorReadOnlyMode ? 'Только просмотр: ВКЛ' : 'Только просмотр'}
+                </button>
+              )}
+              {activePermissions.canManageSettingsAndRoles && !activePermissions.readOnlyMode && (
                 <button
                   type="button"
                   onClick={() => setBrandModalOpen(true)}
@@ -2080,26 +3108,39 @@ export default function App() {
               </p>
               <button
                 type="button"
-                onClick={() => setRole('director')}
+                onClick={() => {
+                  setRole('director');
+                  setPreviewStaffMemberId(null);
+                }}
                 className="btn-pulse mt-4 inline-flex min-h-[38px] items-center rounded-full px-5 text-xs font-semibold"
               >
                 Вернуться в режим Руководителя
               </button>
             </div>
-          ) : effectiveTab === 'projects' && selectedProject && activePermissions.canViewProjects ? (
+          ) : effectiveTab === 'projects' &&
+            selectedProject &&
+            canSeeAnyProjects(activePermissions) ? (
             <ProjectDetailView
-              data={data}
+              data={scopedData}
+              studioId={tenant.studioId}
               project={selectedProject}
               permissions={activePermissions}
+              workStageTemplates={studioWorkStageTemplates}
+              studioNotes={studioNotes}
+              onSaveWorkStageTemplate={handleSaveWorkStageTemplate}
+              onSaveStudioNote={handleSaveStudioNote}
+              onDeleteStudioNote={requestDeleteStudioNote}
+              onOpenStudioLibrary={handleOpenStudioLibrary}
+              onNotify={notify}
               onBack={() => setSelectedProjectId(null)}
               onUpdateProject={handleUpdateProject}
               onEditProjectModal={(p) => {
-                if (!activePermissions.canEditProjects) return;
+                if (!assertCan(activePermissions.canEditProjects)) return;
                 setEditingProject(p);
                 setProjectModalOpen(true);
               }}
               onDeleteProject={(p) => {
-                if (!activePermissions.canEditProjects) return;
+                if (!assertCan(activePermissions.canEditProjects)) return;
                 requestDeleteProject(p);
               }}
               onCopyClientLink={(p) => handleCopyClientLink(p)}
@@ -2114,45 +3155,64 @@ export default function App() {
           ) : effectiveTab === 'projects' ? (
             <div className="space-y-8">
               <StudioPulseView
-                data={data}
+                data={scopedData}
                 permissions={activePermissions}
+                hasDemoProposals={(data.proposals || []).some((pr) => isDemoProposal(pr))}
+                assignedOnlyHint={
+                  isAssignedOnlyScope
+                    ? activeStaffMember
+                      ? `Показаны только проекты, где назначен сотрудник «${activeStaffMember.name}».`
+                      : `Показаны только проекты, где участвует роль «${activeRole.name}».`
+                    : undefined
+                }
                 onSelectProject={(id) => {
-                  if (!activePermissions.canViewProjects) return;
+                  if (!canSeeAnyProjects(activePermissions)) return;
+                  if (isAssignedOnlyScope && !visibleProjectIdSet.has(id)) return;
                   setSelectedProjectId(id);
                 }}
                 onOpenNewProject={() => {
-                  if (!activePermissions.canEditProjects) return;
+                  if (!assertCan(activePermissions.canEditProjects)) return;
                   setEditingProject(null);
                   setProjectModalOpen(true);
                 }}
                 onCreateProposal={() => {
-                  if (!activePermissions.canUseProposalBuilder) return;
+                  if (!assertCan(activePermissions.canEditProposalsAndDocs)) return;
                   handleCreateProposal();
                 }}
                 onEditProject={(p) => {
-                  if (!activePermissions.canEditProjects) return;
+                  if (!assertCan(activePermissions.canEditProjects)) return;
                   setEditingProject(p);
                   setProjectModalOpen(true);
                 }}
                 onDeleteProject={(p) => {
-                  if (!activePermissions.canEditProjects) return;
+                  if (!assertCan(activePermissions.canEditProjects)) return;
                   requestDeleteProject(p);
                 }}
                 onDeleteAllDemo={() => {
-                  if (!activePermissions.canEditProjects) return;
+                  if (!assertCan(activePermissions.canEditProjects)) return;
                   handleDeleteAllDemo();
+                }}
+                onLoadDemo={() => {
+                  if (!assertCan(activePermissions.canEditProjects)) return;
+                  handleLoadDemoData();
                 }}
                 onCopyClientLink={(p) => handleCopyClientLink(p)}
                 onUpdateProjectStatus={(projectId, status) => {
-                  if (!activePermissions.canEditProjects) return;
+                  if (!assertCan(activePermissions.canEditProjects)) return;
                   handleQuickStatusChange(projectId, status);
                 }}
                 onOpenBackup={() => {
-                  if (!activePermissions.canManageSettingsAndRoles) return;
+                  if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
                   setBackupModalOpen(true);
                 }}
                 onOpenSpecialist={(specialistKey) => {
-                  if (!activePermissions.canManagePayroll) return;
+                  if (
+                    !activePermissions.canViewTeamAndWorkload &&
+                    !activePermissions.canManagePayroll &&
+                    !activePermissions.canManageSettingsAndRoles
+                  ) {
+                    return;
+                  }
                   setSelectedSpecialistKey(specialistKey);
                   setSelectedProjectId(null);
                   setActiveTab('team');
@@ -2161,24 +3221,49 @@ export default function App() {
               {activePermissions.canViewStudioCashAndAnalytics && (
                 <StudioCashflowPanel
                   data={data}
+                  canManageCash={
+                    activePermissions.canManageCashAndPayments && !activePermissions.readOnlyMode
+                  }
                   onUpdateSettings={handleUpdateSettings}
                   onAddStudioExpense={handleAddStudioExpense}
                   onUpdateStudioExpense={handleUpdateStudioExpense}
                   onDeleteStudioExpense={handleDeleteStudioExpense}
                   onSelectProject={(id) => {
-                    if (!activePermissions.canViewProjects) return;
+                    if (!canSeeAnyProjects(activePermissions)) return;
+                    if (isAssignedOnlyScope && !visibleProjectIdSet.has(id)) return;
                     setSelectedProjectId(id);
                   }}
                 />
               )}
             </div>
-          ) : effectiveTab === 'proposals' && activePermissions.canUseProposalBuilder ? (
+          ) : effectiveTab === 'proposals' &&
+            (activePermissions.canViewProposals ||
+              activePermissions.canEditProposalsAndDocs ||
+              activePermissions.canUseProposalBuilder) ? (
             <ProposalBuilderView
+              studioId={tenant.studioId}
               proposals={data.proposals || []}
               selectedProposalId={selectedProposalId}
-              projects={data.projects}
+              projects={visibleProjects}
               brandSettings={brandSettings}
               defaultFotLimitPercent={data.settings.defaultFotLimitPercent}
+              proposalTemplates={studioProposalTemplates}
+              studioNotes={studioNotes}
+              canEditProposals={
+                activePermissions.canEditProposalsAndDocs && !activePermissions.readOnlyMode
+              }
+              canExportPdf={activePermissions.canEditProposalsAndDocs}
+              canConvertToProject={
+                activePermissions.canEditProposalsAndDocs &&
+                activePermissions.canEditProjects &&
+                !activePermissions.readOnlyMode
+              }
+              canViewMarginAndFot={
+                activePermissions.canViewProjectFinances ||
+                activePermissions.canViewStudioCashAndAnalytics
+              }
+              onSaveProposalTemplate={handleSaveProposalTemplate}
+              onOpenStudioLibrary={handleOpenStudioLibrary}
               onSelectProposal={(id) => setSelectedProposalId(id)}
               onCreateProposal={handleCreateProposal}
               onDuplicateProposal={handleDuplicateProposal}
@@ -2186,15 +3271,45 @@ export default function App() {
               onDeleteProposal={requestDeleteProposal}
               onConvertToProject={handleConvertProposalToProject}
               onOpenProject={(projectId) => {
-                if (!activePermissions.canViewProjects) return;
+                if (!canSeeAnyProjects(activePermissions)) return;
+                if (isAssignedOnlyScope && !visibleProjectIdSet.has(projectId)) return;
                 setSelectedProjectId(projectId);
                 setActiveTab('projects');
               }}
               onNotify={notify}
             />
+          ) : effectiveTab === 'library' ? (
+            <StudioLibraryView
+              studioId={tenant.studioId}
+              initialSubTab={librarySubTab}
+              proposalTemplates={studioProposalTemplates}
+              workStageTemplates={studioWorkStageTemplates}
+              studioNotes={studioNotes}
+              projects={visibleProjects}
+              proposals={data.proposals || []}
+              team={data.team}
+              roles={roles}
+              canEdit={
+                !activePermissions.readOnlyMode &&
+                (activePermissions.canEditProposalsAndDocs ||
+                  activePermissions.canEditProjects ||
+                  activePermissions.canManageSettingsAndRoles)
+              }
+              onSaveProposalTemplate={handleSaveProposalTemplate}
+              onDuplicateProposalTemplate={handleDuplicateProposalTemplate}
+              onDeleteProposalTemplate={requestDeleteProposalTemplate}
+              onApplyProposalTemplateToProposal={handleApplyProposalTemplateToProposal}
+              onSaveWorkStageTemplate={handleSaveWorkStageTemplate}
+              onDuplicateWorkStageTemplate={handleDuplicateWorkStageTemplate}
+              onDeleteWorkStageTemplate={requestDeleteWorkStageTemplate}
+              onApplyWorkStageTemplateToProject={handleApplyWorkStageTemplateToProject}
+              onSaveStudioNote={handleSaveStudioNote}
+              onDeleteStudioNote={requestDeleteStudioNote}
+              onNotify={notify}
+            />
           ) : effectiveTab === 'worklog' ? (
             <WorklogSection
-              data={data}
+              data={scopedData}
               permissions={activePermissions}
               onAddWorklog={handleAddWorklog}
               onUpdateWorklog={handleUpdateWorklog}
@@ -2208,27 +3323,37 @@ export default function App() {
             />
           ) : (
             <TeamView
+              studioId={tenant.studioId}
               team={data.team}
-              projects={data.projects}
+              projects={visibleProjects}
               settings={data.settings}
               roles={roles}
               staffMembers={staffMembers}
               activeRoleId={activeRole.id}
               activePermissions={activePermissions}
+              isDirectorUser={isDirectorUser}
+              directorReadOnlyMode={directorReadOnlyMode}
+              onToggleDirectorReadOnly={handleToggleDirectorReadOnly}
               selectedSpecialistKey={selectedSpecialistKey}
               onSelectSpecialist={setSelectedSpecialistKey}
               onSelectProject={(projectId) => {
-                if (!activePermissions.canViewProjects) return;
+                if (!canSeeAnyProjects(activePermissions)) return;
+                if (isAssignedOnlyScope && !visibleProjectIdSet.has(projectId)) return;
                 setSelectedProjectId(projectId);
                 setActiveTab('projects');
               }}
-              onPreviewRole={(roleId) => setRole(roleId)}
+              onPreviewRole={(roleId, staffId) => {
+                setRole(roleId);
+                setPreviewStaffMemberId(staffId || null);
+              }}
               onOpenBrandSettings={() => {
-                if (!activePermissions.canManageSettingsAndRoles) return;
+                if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
                 setBrandModalOpen(true);
               }}
+              onOpenStudioLibrary={() => handleOpenStudioLibrary('proposals')}
               onAddRole={handleAddRole}
               onUpdateRole={handleUpdateRole}
+              onResetRoleToPreset={handleResetRoleToPreset}
               onDeleteRole={requestDeleteRole}
               onAddStaffMember={handleAddStaffMember}
               onUpdateStaffMember={handleUpdateStaffMember}
@@ -2244,7 +3369,11 @@ export default function App() {
 
       {/* Modals */}
       <ProjectModal
-        open={projectModalOpen && activePermissions.canEditProjects}
+        open={
+          projectModalOpen &&
+          activePermissions.canEditProjects &&
+          !activePermissions.readOnlyMode
+        }
         editingProject={editingProject}
         team={data.team}
         defaultFotLimitPercent={data.settings.defaultFotLimitPercent}
@@ -2271,24 +3400,45 @@ export default function App() {
       />
 
       <BrandSettingsModal
-        open={brandModalOpen && activePermissions.canManageSettingsAndRoles}
+        open={
+          brandModalOpen &&
+          activePermissions.canManageSettingsAndRoles &&
+          !activePermissions.readOnlyMode
+        }
         brandSettings={brandSettings}
         onSave={handleSaveBrandSettings}
+        onOpenStudioLibrary={() => handleOpenStudioLibrary('proposals')}
         onClose={() => setBrandModalOpen(false)}
         onNotify={notify}
       />
 
       <DataBackupModal
-        open={backupModalOpen && activePermissions.canManageSettingsAndRoles}
+        open={
+          backupModalOpen &&
+          activePermissions.canManageSettingsAndRoles &&
+          !activePermissions.readOnlyMode
+        }
         data={data}
         syncStatus={syncStatus}
+        canManageBackup={
+          activePermissions.canManageSettingsAndRoles && !activePermissions.readOnlyMode
+        }
+        studioName={getDisplayStudioName(brandSettings)}
         onClose={() => setBackupModalOpen(false)}
-        onOpenSupabaseSettings={() => setSupabaseModalOpen(true)}
+        onOpenSupabaseSettings={() => {
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
+          setSupabaseModalOpen(true);
+        }}
         onImport={(imported) => {
-          applyLocalChange(imported);
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
+          const rebound = rebindDataToStudio(imported, tenant.studioId);
+          applyLocalChange(rebound);
           setSelectedProjectId(null);
+          setSelectedProposalId(rebound.proposals?.[0]?.id || null);
+          notify(`Резервная копия восстановлена: ${rebound.projects.length} пр.`);
         }}
         onResetEmpty={() => {
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
           applyLocalChange((prev) => ({
             ...createEmptyData(),
             studioExpenses: [],
@@ -2296,12 +3446,17 @@ export default function App() {
             brandSettings: prev.brandSettings,
             customRoles: prev.customRoles,
             staffMembers: prev.staffMembers,
+            proposalTemplates: prev.proposalTemplates,
+            workStageTemplates: prev.workStageTemplates,
+            studioNotes: prev.studioNotes,
           }));
           setSelectedProjectId(null);
           setSelectedProposalId(null);
+          notify('Все данные очищены. Можно создавать проекты с нуля');
         }}
         onRestoreDemo={() => {
-          const sample = createSampleProposal(getDisplayStudioName(brandSettings));
+          if (!assertCan(activePermissions.canManageSettingsAndRoles)) return;
+          const sample = buildTaggedDemoProposal();
           applyLocalChange((prev) => ({
             ...createDemoData(),
             studioExpenses: [],
@@ -2309,15 +3464,23 @@ export default function App() {
             brandSettings: prev.brandSettings,
             customRoles: prev.customRoles,
             staffMembers: prev.staffMembers,
+            proposalTemplates: prev.proposalTemplates,
+            workStageTemplates: prev.workStageTemplates,
+            studioNotes: prev.studioNotes,
           }));
           setSelectedProjectId(null);
           setSelectedProposalId(sample.id);
+          notify('Загружен демонстрационный шаблон');
         }}
         onNotify={notify}
       />
 
       <SupabaseSettingsModal
-        open={supabaseModalOpen && activePermissions.canManageSettingsAndRoles}
+        open={
+          supabaseModalOpen &&
+          activePermissions.canManageSettingsAndRoles &&
+          !activePermissions.readOnlyMode
+        }
         studioId={tenant.studioId}
         syncStatus={syncStatus}
         realtimeStatus={realtimeStatus}

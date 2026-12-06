@@ -9,7 +9,6 @@
   html {
     font-family: var(--font-sans);
     background: linear-gradient(135deg, #F4FAFC 0%, #E8F6F8 100%);
-    background-attachment: fixed;
     color: #0F2936;
     min-height: 100%;
     overflow-x: clip;
@@ -19,10 +18,26 @@
 
   body {
     background: linear-gradient(135deg, #F4FAFC 0%, #E8F6F8 100%);
-    background-attachment: fixed;
     color: #0F2936;
     min-height: 100vh;
     overflow-x: clip;
+  }
+
+  @media (min-width: 1024px) {
+    html,
+    body {
+      background-attachment: fixed;
+    }
+  }
+
+  #root {
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  button,
+  [role="button"] {
+    touch-action: manipulation;
   }
 
   .safe-top {

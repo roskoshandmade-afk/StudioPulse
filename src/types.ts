@@ -1,20 +1,45 @@
-export type BuiltinRoleId = 'director' | 'assistant' | 'client';
+export type BuiltinRoleId =
+  | 'director'
+  | 'assistant'
+  | 'designer'
+  | 'visualizer'
+  | 'drafter'
+  | 'complectator'
+  | 'client';
 export type UserRole = BuiltinRoleId | (string & {});
 
 export interface RolePermissions {
-  canViewProjects: boolean;
-  canEditProjects: boolean;
-  canViewProjectFinances: boolean;
-  canViewStudioCashAndAnalytics: boolean;
-  canManagePayroll: boolean;
-  canUseProposalBuilder: boolean;
-  canManageSettingsAndRoles: boolean;
+  // Global view-only guard
+  readOnlyMode: boolean;
+
+  // Finance, Cash & Totals
+  canViewStudioCashAndAnalytics: boolean; // Общая касса студии, остатки, прогнозы прибыли/итогов
+  canViewProjectFinances: boolean; // Маржинальность, структура затрат, порог ФОТ
+  canManageCashAndPayments: boolean; // Приходы, расходы, этапы оплат и платежи
+  canManagePayroll: boolean; // Зарплаты/начисления, ставки, учёт/выбивание чеков и платёжных документов
+
+  // Commercial Proposals & Documents
+  canViewProposals: boolean; // Просмотр КП и расчётов
+  canEditProposalsAndDocs: boolean; // Создание/редактирование КП, заполнение документов/счетов/чеков, экспорт PDF
+  canUseProposalBuilder: boolean; // Legacy alias: true if canViewProposals || canEditProposalsAndDocs
+
+  // Projects, Gantt & Tasks
+  canViewProjects: boolean; // Просмотр всех проектов студии
+  canViewAssignedProjectsOnly: boolean; // Просмотр только назначенных на сотрудника проектов
+  canViewGanttAndTasks: boolean; // Просмотр диаграммы Ганта, сроков, объёмов и длительности этапов
+  canEditProjects: boolean; // Редактирование проектов, этапов, сроков на Ганте и статусов задач
+
+  // Team & Studio Settings
+  canViewTeamAndWorkload: boolean; // Просмотр списка сотрудников и их загрузки
+  canManageSettingsAndRoles: boolean; // Управление сотрудниками, шаблонами, записями, брендом и правами ролей
 }
 
 export interface StudioRole {
   id: string;
+  studioId?: string;
   name: string;
   description?: string;
+  presetId?: string;
   isSystem?: boolean;
   isProtectedOwner?: boolean;
   isClientView?: boolean;
@@ -23,6 +48,7 @@ export interface StudioRole {
 
 export interface StaffMember {
   id: string;
+  studioId?: string;
   name: string;
   roleId: string;
   positionTitle: string;
@@ -243,6 +269,10 @@ export type ProposalDiscountType = 'percent' | 'fixed';
 
 export type ProposalPaymentTemplate = '3-stage-30-50-20' | '2-stage-50-50';
 
+export type ProposalDurationUnit = 'working_days' | 'days' | 'weeks';
+
+export type ProposalMeasurementMode = 'deduct' | 'paid_green' | 'exclude';
+
 export interface ProposalExtraOption {
   id: string;
   title: string;
@@ -273,21 +303,100 @@ export interface CommercialProposal {
   extraOptions: ProposalExtraOption[];
   deductMeasurementAdvance: boolean;
   measurementAdvanceAmount: number;
+  measurementMode?: ProposalMeasurementMode; // 'deduct' | 'paid_green' | 'exclude'
+  measurementDurationValue?: number; // Срок замеров (входит в 1 этап)
+  measurementDurationUnit?: ProposalDurationUnit; // Единицы срока замеров
   paymentTemplate: ProposalPaymentTemplate;
   stageWorkingDays: number[];
-  durationLabel?: string; // Например: «30–50 рабочих дней» или «30 рабочих дней»
-  outsideProjectItems?: string[]; // Шаблон 3 этапа: раздел «Вне проекта»
-  whatsMoreItems?: string[]; // Шаблон 2 этапа: раздел «Что ещё»
-  bonusText?: string; // Шаблон 2 этапа: раздел «БОНУС»
-  handoverItems?: string[]; // Блок «Что вы получаете на руки» (альбом в 2 экз., ведомости, 3D)
+  stageDurationUnits?: ProposalDurationUnit[]; // Единицы срока для каждого этапа
+  stageTitles?: string[]; // Редактируемый состав/название каждого этапа
+  customStageAmounts?: Array<number | null>; // Ручные округлённые суммы этапов с автопересчётом %
+  durationLabel?: string; // Например: «45 рабочих дней»
+  isDurationLabelManual?: boolean; // true, если общий срок отредактирован вручную
+  outsideProjectItems?: string[]; // Схема 3 этапа: раздел «Вне проекта»
+  whatsMoreItems?: string[]; // Схема 2 этапа: раздел «Что ещё»
+  bonusText?: string; // Схема 2 этапа: раздел «БОНУС»
+  handoverItems?: string[]; // Блок «Что вы получаете на руки»
   albumFormat: string;
   revisionRounds?: number;
   validityDays?: number;
+  showSignatureBlock?: boolean; // По умолчанию false (без блока подписей)
   studioPhone: string;
   studioEmail: string;
   directorName: string;
   extraNotes: string;
   convertedProjectId?: string;
+}
+
+export type WorkStageDurationUnit = 'days' | 'weeks';
+
+export interface StudioProposalTemplate {
+  id: string;
+  studioId: string;
+  name: string;
+  description?: string;
+  tariffKey: ProposalTariffKey;
+  ratePerSqm: number;
+  currency: string;
+  areaUnit: string;
+  paymentTemplate: ProposalPaymentTemplate;
+  stageShares: number[];
+  stageTitles: string[];
+  stageDurations: number[];
+  stageDurationUnits: ProposalDurationUnit[];
+  measurementMode: ProposalMeasurementMode;
+  measurementAdvanceAmount: number;
+  measurementDurationValue: number;
+  measurementDurationUnit: ProposalDurationUnit;
+  deliverables: string[];
+  outsideProjectItems: string[];
+  whatsMoreItems: string[];
+  bonusText: string;
+  handoverItems: string[];
+  extraNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioWorkStageTemplateItem {
+  id: string;
+  title: string;
+  durationValue: number;
+  durationUnit: WorkStageDurationUnit;
+  defaultRole: string;
+  paymentStageIndex?: number;
+  note?: string;
+}
+
+export interface StudioWorkStageTemplate {
+  id: string;
+  studioId: string;
+  name: string;
+  description?: string;
+  stages: StudioWorkStageTemplateItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StudioNoteCategory =
+  | 'Заметка'
+  | 'Типовой текст КП'
+  | 'Этап / Условие'
+  | 'Ссылка'
+  | 'Чек-лист';
+
+export interface StudioNoteEntry {
+  id: string;
+  studioId: string;
+  projectId?: string;
+  title: string;
+  content: string;
+  category: StudioNoteCategory;
+  tag: string;
+  url?: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface StudioSettings {
@@ -309,6 +418,9 @@ export interface AppData {
   expenses: DirectExpense[];
   studioExpenses?: StudioExpense[];
   proposals?: CommercialProposal[];
+  proposalTemplates?: StudioProposalTemplate[];
+  workStageTemplates?: StudioWorkStageTemplate[];
+  studioNotes?: StudioNoteEntry[];
 }
 
 export interface SalaryAllocationDetail {

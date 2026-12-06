@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
+  BookmarkCheck,
+  BookmarkPlus,
   Building2,
   Check,
   CheckCircle2,
@@ -17,17 +19,23 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  StickyNote,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import {
   CommercialProposal,
   Project,
   ProposalDiscountType,
+  ProposalDurationUnit,
+  ProposalMeasurementMode,
   ProposalObjectType,
   ProposalPaymentTemplate,
   ProposalStatus,
   ProposalTariffKey,
   StudioBrandSettings,
+  StudioNoteEntry,
+  StudioProposalTemplate,
 } from '../types';
 import { formatCurrency, formatDate } from '../utils/calculations';
 import { exportProposalPdf } from '../utils/exportProposalPdf';
@@ -39,20 +47,35 @@ import {
   DEFAULT_OUTSIDE_PROJECT_ITEMS,
   DEFAULT_WHATS_MORE_ITEMS,
   getDefaultDeliverablesForTemplate,
-  getDefaultDurationLabel,
   getDefaultStageDays,
+  getDefaultStageTitles,
+  getDefaultStageUnits,
+  PROPOSAL_DURATION_UNIT_OPTIONS,
   PROPOSAL_TARIFF_LIST,
   PROPOSAL_TARIFFS,
+  resolveMeasurementMode,
 } from '../utils/proposals';
+import {
+  applyProposalTemplateToProposal,
+  createProposalTemplateFromProposal,
+  hasProposalManualEdits,
+} from '../utils/studioTemplates';
 import { StudioLogo } from './StudioLogo';
 import { getBrandContacts, getDisplayStudioName } from '../utils/rolesAndBrand';
 
 interface ProposalBuilderViewProps {
+  studioId: string;
   proposals: CommercialProposal[];
   selectedProposalId: string | null;
   projects: Project[];
   brandSettings: StudioBrandSettings;
+  proposalTemplates?: StudioProposalTemplate[];
+  studioNotes?: StudioNoteEntry[];
   defaultFotLimitPercent?: number;
+  canEditProposals?: boolean;
+  canExportPdf?: boolean;
+  canConvertToProject?: boolean;
+  canViewMarginAndFot?: boolean;
   onSelectProposal: (id: string) => void;
   onCreateProposal: () => void;
   onDuplicateProposal: (proposal: CommercialProposal) => void;
@@ -60,6 +83,8 @@ interface ProposalBuilderViewProps {
   onDeleteProposal: (proposal: CommercialProposal) => void;
   onConvertToProject: (proposal: CommercialProposal) => void;
   onOpenProject: (projectId: string) => void;
+  onSaveProposalTemplate?: (tpl: StudioProposalTemplate, isNew: boolean) => void;
+  onOpenStudioLibrary?: (tab: 'proposals' | 'stages' | 'notes') => void;
   onNotify: (text: string, type?: 'default' | 'error') => void;
 }
 
@@ -80,10 +105,150 @@ function getStatusPillClass(status: ProposalStatus): string {
   }
 }
 
+/**
+ * Mobile-safe numeric input that buffers text while focused so clearing a field,
+ * typing decimals on iOS/Android keyboards, or receiving background Supabase syncs
+ * never resets the value or snaps empty input to 0 mid-edit.
+ */
+interface SafeNumberInputProps {
+  value: number | undefined;
+  onValueChange: (next: number) => void;
+  resetKey?: string;
+  allowDecimal?: boolean;
+  allowEmptyZero?: boolean;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  className?: string;
+  ariaLabel?: string;
+}
+
+const SafeNumberInput: React.FC<SafeNumberInputProps> = ({
+  value,
+  onValueChange,
+  resetKey,
+  allowDecimal = false,
+  allowEmptyZero = false,
+  min = 0,
+  max,
+  placeholder,
+  className,
+  ariaLabel,
+}) => {
+  const formatProp = (v: number | undefined) => {
+    if (v === undefined || v === null || !Number.isFinite(v)) return '';
+    if (allowEmptyZero && v === 0) return '';
+    return String(v);
+  };
+
+  const [text, setText] = useState<string>(() => formatProp(value));
+  const isFocusedRef = useRef(false);
+  const lastResetKeyRef = useRef(resetKey);
+
+  useEffect(() => {
+    if (lastResetKeyRef.current !== resetKey) {
+      lastResetKeyRef.current = resetKey;
+      isFocusedRef.current = false;
+      setText(formatProp(value));
+      return;
+    }
+    if (!isFocusedRef.current) {
+      setText(formatProp(value));
+    }
+  }, [value, resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const clampValue = (num: number) => {
+    let safe = allowDecimal ? num : Math.round(num);
+    if (typeof min === 'number') safe = Math.max(min, safe);
+    if (typeof max === 'number') safe = Math.min(max, safe);
+    return safe;
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode={allowDecimal ? 'decimal' : 'numeric'}
+      value={text}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        isFocusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value.replace(/\s+/g, '');
+        const cleaned = allowDecimal
+          ? raw.replace(',', '.').replace(/[^0-9.]/g, '')
+          : raw.replace(/[^0-9]/g, '');
+
+        // Prevent multiple decimal dots
+        const normalized = allowDecimal
+          ? cleaned.replace(/(\..*)\./g, '$1')
+          : cleaned;
+
+        setText(normalized);
+
+        if (normalized === '' || normalized === '.') {
+          onValueChange(0);
+          return;
+        }
+        const parsed = Number(normalized);
+        if (Number.isFinite(parsed)) {
+          onValueChange(clampValue(parsed));
+        }
+      }}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        const parsed = Number(text.replace(',', '.'));
+        if (!text.trim() || !Number.isFinite(parsed)) {
+          const fallback = min > 0 && !allowEmptyZero ? min : 0;
+          onValueChange(fallback);
+          setText(formatProp(fallback));
+        } else {
+          const clamped = clampValue(parsed);
+          onValueChange(clamped);
+          setText(formatProp(clamped));
+        }
+      }}
+      className={className}
+    />
+  );
+};
+
 function hydrateProposalDefaults(p: CommercialProposal): CommercialProposal {
+  const stageCount = p.paymentTemplate === '2-stage-50-50' ? 2 : 3;
+  const defaultTitles = getDefaultStageTitles(p.paymentTemplate);
+  const defaultUnits = getDefaultStageUnits(p.paymentTemplate);
+  const defaultDays = getDefaultStageDays(p.tariffKey, p.paymentTemplate);
+  const measurementMode = resolveMeasurementMode(p);
+
+  const stageWorkingDays = Array.from({ length: stageCount }).map((_, idx) => {
+    const val = Number(p.stageWorkingDays?.[idx]);
+    return Number.isFinite(val) && val > 0 ? Math.round(val) : defaultDays[idx] || 15;
+  });
+
+  const stageDurationUnits: ProposalDurationUnit[] = Array.from({ length: stageCount }).map(
+    (_, idx) => p.stageDurationUnits?.[idx] || defaultUnits[idx] || 'working_days'
+  );
+
+  const stageTitles = Array.from({ length: stageCount }).map((_, idx) => {
+    const existing = p.stageTitles?.[idx];
+    return typeof existing === 'string' && existing.trim() ? existing : defaultTitles[idx];
+  });
+
   return {
     ...p,
-    durationLabel: (p.durationLabel || '').trim() || getDefaultDurationLabel(p.paymentTemplate),
+    measurementMode,
+    deductMeasurementAdvance: measurementMode === 'deduct',
+    measurementDurationValue:
+      typeof p.measurementDurationValue === 'number' && p.measurementDurationValue > 0
+        ? Math.round(p.measurementDurationValue)
+        : 3,
+    measurementDurationUnit: p.measurementDurationUnit || 'working_days',
+    stageWorkingDays,
+    stageDurationUnits,
+    stageTitles,
+    isDurationLabelManual: Boolean(p.isDurationLabelManual),
+    showSignatureBlock: Boolean(p.showSignatureBlock),
     outsideProjectItems:
       p.outsideProjectItems && p.outsideProjectItems.length > 0
         ? p.outsideProjectItems
@@ -101,11 +266,18 @@ function hydrateProposalDefaults(p: CommercialProposal): CommercialProposal {
 }
 
 export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
+  studioId,
   proposals,
   selectedProposalId,
   projects,
   brandSettings,
+  proposalTemplates = [],
+  studioNotes = [],
   defaultFotLimitPercent = 45,
+  canEditProposals = true,
+  canExportPdf = true,
+  canConvertToProject = true,
+  canViewMarginAndFot = true,
   onSelectProposal,
   onCreateProposal,
   onDuplicateProposal,
@@ -113,9 +285,13 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
   onDeleteProposal,
   onConvertToProject,
   onOpenProject,
+  onSaveProposalTemplate,
+  onOpenStudioLibrary,
   onNotify,
 }) => {
-  const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
+  const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>(
+    canEditProposals ? 'editor' : 'preview'
+  );
   const [statusFilter, setStatusFilter] = useState<'Все' | ProposalStatus>('Все');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
@@ -123,6 +299,20 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
   const [newOutsideText, setNewOutsideText] = useState('');
   const [newWhatsMoreText, setNewWhatsMoreText] = useState('');
   const [newHandoverText, setNewHandoverText] = useState('');
+
+  // Studio custom proposal templates & snippet insertion UI state
+  const [selectedStudioTplId, setSelectedStudioTplId] = useState<string>(
+    proposalTemplates[0]?.id || ''
+  );
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [saveTplName, setSaveTplName] = useState('');
+  const [saveTplDesc, setSaveTplDesc] = useState('');
+  const [saveTplError, setSaveTplError] = useState<string | null>(null);
+  const [pendingApplyTpl, setPendingApplyTpl] = useState<StudioProposalTemplate | null>(null);
+  const [activeSnippetTarget, setActiveSnippetTarget] = useState<
+    null | { type: 'stage'; idx: number } | { type: 'notes' }
+  >(null);
+  const saveTplLockRef = useRef(false);
 
   const convertingLockRef = useRef<string | null>(null);
 
@@ -135,8 +325,8 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
     return proposals[0];
   }, [proposals, selectedProposalId]);
 
-  // Isolated local draft keyed strictly by proposal ID — prevents mobile keyboard
-  // and background Supabase refreshes from ever resetting in-progress form fields.
+  // Isolated local draft keyed strictly by proposal ID so mobile keyboard
+  // and background Supabase refreshes never reset in-progress form fields.
   const [draft, setDraft] = useState<CommercialProposal | null>(() =>
     activeProposalFromStore ? hydrateProposalDefaults(activeProposalFromStore) : null
   );
@@ -156,7 +346,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
     }
   }, [activeProposalFromStore?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Also mirror convertedProjectId when 1-click conversion succeeds without touching other fields
+  // Mirror convertedProjectId when 1-click conversion succeeds without touching form fields
   useEffect(() => {
     if (
       activeProposalFromStore &&
@@ -181,6 +371,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const patchDraft = (patch: Partial<CommercialProposal>) => {
+    if (!canEditProposals) return;
     setDraft((prev) => {
       if (!prev) return prev;
       const next: CommercialProposal = {
@@ -237,6 +428,9 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
       ratePerSqm: preset.defaultRatePerSqm,
       deliverables: getDefaultDeliverablesForTemplate(tariffKey, draft.paymentTemplate),
       stageWorkingDays: getDefaultStageDays(tariffKey, draft.paymentTemplate),
+      stageDurationUnits: getDefaultStageUnits(draft.paymentTemplate),
+      customStageAmounts: undefined,
+      isDurationLabelManual: false,
     });
   };
 
@@ -244,33 +438,104 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
     if (!draft) return;
     patchDraft({
       paymentTemplate: template,
-      durationLabel: getDefaultDurationLabel(template),
       stageWorkingDays: getDefaultStageDays(draft.tariffKey, template),
+      stageDurationUnits: getDefaultStageUnits(template),
+      stageTitles: getDefaultStageTitles(template),
+      customStageAmounts: undefined,
+      isDurationLabelManual: false,
       deliverables: getDefaultDeliverablesForTemplate(draft.tariffKey, template),
-      deductMeasurementAdvance: template === '3-stage-30-50-20' ? draft.deductMeasurementAdvance : false,
     });
+  };
+
+  const handleSelectMeasurementMode = (mode: ProposalMeasurementMode) => {
+    patchDraft({
+      measurementMode: mode,
+      deductMeasurementAdvance: mode === 'deduct',
+    });
+  };
+
+  const handleUpdateStageTitle = (idx: number, nextTitle: string) => {
+    if (!draft || !financials) return;
+    const nextTitles = financials.stages.map((st, i) => (i === idx ? nextTitle : st.title));
+    patchDraft({ stageTitles: nextTitles });
+  };
+
+  const handleUpdateStageDurationValue = (idx: number, nextVal: number) => {
+    if (!draft || !financials) return;
+    const safeVal = Math.max(1, Math.round(nextVal || 1));
+    const nextDays = financials.stages.map((st, i) => (i === idx ? safeVal : st.durationValue));
+    patchDraft({ stageWorkingDays: nextDays });
+  };
+
+  const handleUpdateStageDurationUnit = (idx: number, nextUnit: ProposalDurationUnit) => {
+    if (!draft || !financials) return;
+    const nextUnits = financials.stages.map((st, i) => (i === idx ? nextUnit : st.durationUnit));
+    patchDraft({ stageDurationUnits: nextUnits });
+  };
+
+  const handleUpdateStageAmount = (idx: number, nextAmount: number) => {
+    if (!draft || !financials) return;
+    const safeAmt = Math.max(0, Math.round(nextAmount || 0));
+    const nextCustom = financials.stages.map((st, i) => (i === idx ? safeAmt : st.rawAmount));
+    patchDraft({ customStageAmounts: nextCustom });
+  };
+
+  const handleRoundStagesToThousand = () => {
+    if (!draft || !financials) return;
+    const count = financials.stages.length;
+    if (count === 0) return;
+    const total = financials.finalTotal;
+    const roundedTotal = Math.round(total / 1000) * 1000;
+    const nextCustom: number[] = [];
+    let running = 0;
+    for (let i = 0; i < count; i++) {
+      if (i < count - 1) {
+        const roundedStage = Math.max(0, Math.round(financials.stages[i].rawAmount / 1000) * 1000);
+        nextCustom.push(roundedStage);
+        running += roundedStage;
+      } else {
+        nextCustom.push(Math.max(0, roundedTotal - running));
+      }
+    }
+    patchDraft({ customStageAmounts: nextCustom });
+    onNotify('Суммы этапов округлены, проценты пересчитаны автоматически');
+  };
+
+  const handleResetCustomStageAmounts = () => {
+    patchDraft({ customStageAmounts: undefined });
+    onNotify('Суммы этапов сброшены к стандартной схеме');
   };
 
   const handleApplyRecommendedDiscount = (asMode: 'fixed' | 'percent') => {
     if (!draft || !discountRec) return;
     const safeRub = Math.max(0, discountRec.recommendedDiscountRub);
     const safePct = Math.max(0, discountRec.recommendedDiscountPercent);
+    if (safeRub <= 0) {
+      onNotify('Рекомендуемая скидка 0 ₽: ФОТ уже на границе допустимого лимита');
+      return;
+    }
     if (asMode === 'percent') {
       patchDraft({
         discountType: 'percent',
         discountValue: safePct,
+        customStageAmounts: undefined,
       });
       onNotify(`Подставлена рекомендуемая скидка ${safePct}%`);
     } else {
       patchDraft({
         discountType: 'fixed',
         discountValue: safeRub,
+        customStageAmounts: undefined,
       });
       onNotify(`Подставлена рекомендуемая скидка ${formatCurrency(safeRub)}`);
     }
   };
 
   const handleDownloadPdf = async () => {
+    if (!canExportPdf) {
+      onNotify('Недостаточно прав для выгрузки КП в PDF', 'error');
+      return;
+    }
     if (!draft || !financials) return;
     if (!financials.isAreaValid) {
       onNotify('Укажите площадь объекта больше 0 м² перед скачиванием PDF', 'error');
@@ -294,6 +559,10 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
     if (!draft || !financials) return;
     if (linkedProject) {
       onOpenProject(linkedProject.id);
+      return;
+    }
+    if (!canConvertToProject || !canEditProposals) {
+      onNotify('Недостаточно прав для перевода КП в проект', 'error');
       return;
     }
     if (!financials.isAreaValid) {
@@ -355,6 +624,27 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
       ? draft.whatsMoreItems
       : DEFAULT_WHATS_MORE_ITEMS;
 
+  const previewObjectHeading = draft?.objectName.trim() || selectedTariff.title;
+  const previewPassportMeta = draft && financials
+    ? [
+        draft.objectType,
+        draft.city.trim() ? `г.\u00A0${draft.city.trim()}` : '',
+        `${financials.safeAreaSqm}\u00A0м²`,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const previewClientLine = draft
+    ? [draft.clientName.trim(), draft.clientContact.trim()].filter(Boolean).join(' · ')
+    : '';
+  const previewContactFooter = draft
+    ? [getBrandContacts(brandSettings), draft.studioPhone.trim(), draft.studioEmail.trim()]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+
+  const draftResetKey = draft ? `${draft.id}:${draft.tariffKey}:${draft.paymentTemplate}` : 'none';
+
   return (
     <div className="space-y-5">
       {/* Top Hero */}
@@ -364,7 +654,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
             Коммерческие предложения · {proposals.length} док. · Согласовано:{' '}
             <strong className="font-mono text-[#0D9488]">{pipelineStats.approvedCount}</strong> ·
             Портфель:{' '}
-            <strong className="font-mono text-[#0F2936]">
+            <strong className="font-mono whitespace-nowrap text-[#0F2936]">
               {formatCurrency(pipelineStats.totalQuoted)}
             </strong>
           </div>
@@ -372,14 +662,21 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
             Конструктор КП
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={onCreateProposal}
-          className="btn-pulse flex min-h-[40px] items-center gap-1.5 self-start rounded-full px-4 py-2 text-xs font-semibold md:self-auto whitespace-nowrap shrink-0"
-        >
-          <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-          Создать КП
-        </button>
+        {canEditProposals ? (
+          <button
+            type="button"
+            onClick={onCreateProposal}
+            className="btn-pulse flex min-h-[40px] items-center gap-1.5 self-start rounded-full px-4 py-2 text-xs font-semibold md:self-auto whitespace-nowrap shrink-0"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+            Создать КП
+          </button>
+        ) : (
+          <span className="inline-flex min-h-[36px] items-center gap-1.5 self-start rounded-full border border-amber-300/75 bg-amber-50 px-3.5 text-xs font-semibold text-[#B45309] md:self-auto">
+            <Eye className="h-3.5 w-3.5" />
+            Просмотр КП (без редактирования)
+          </span>
+        )}
       </div>
 
       {/* Proposals History Strip */}
@@ -411,14 +708,16 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
         {filteredProposals.length === 0 ? (
           <div className="mt-3 flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#B5DFE8] bg-[#F4FBFD]/80 px-5 py-7 text-center">
             <p className="text-sm font-medium text-[#0F2936]">Нет коммерческих предложений</p>
-            <button
-              type="button"
-              onClick={onCreateProposal}
-              className="btn-pulse mt-3 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Создать первое КП
-            </button>
+            {canEditProposals && (
+              <button
+                type="button"
+                onClick={onCreateProposal}
+                className="btn-pulse mt-3 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Создать первое КП
+              </button>
+            )}
           </div>
         ) : (
           <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
@@ -449,14 +748,14 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                     </span>
                   </div>
                   <div className="mt-1.5 w-full truncate text-xs font-semibold text-[#0F2936]">
-                    {item.objectName.trim() || 'Новый объект'}
+                    {item.objectName.trim() || item.clientName.trim() || item.number}
                   </div>
                   <div className="mt-2 flex w-full items-center justify-between border-t border-[#0EA5E9]/10 pt-2 font-mono text-[11px] tabular-nums">
-                    <span className="font-bold text-[#0F2936]">
+                    <span className="font-bold whitespace-nowrap text-[#0F2936]">
                       {formatCurrency(itemFin.finalTotal)}
                     </span>
-                    <span className="text-[#547585]">
-                      {item.paymentTemplate === '2-stage-50-50' ? '50/50' : '30/50/20'}
+                    <span className="text-[#547585] whitespace-nowrap">
+                      {itemFin.stageShareSummary}
                     </span>
                   </div>
                 </button>
@@ -472,54 +771,70 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
           <div className="no-print bento-card flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-[#547585]">Статус:</span>
-              <div className="flex flex-wrap items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1">
-                {PROPOSAL_STATUSES.map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => patchDraft({ status: st })}
-                    className={`rounded-full px-3 py-1 text-xs transition-all whitespace-nowrap ${
-                      draft.status === st
-                        ? st === 'Согласовано'
-                          ? 'bg-[#0D9488] font-semibold text-white'
-                          : st === 'Отправлено клиенту'
-                          ? 'bg-[#0284C7] font-semibold text-white'
-                          : 'bg-[#334155] font-semibold text-white'
-                        : 'font-medium text-[#4C6D7C] hover:bg-white'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
-              </div>
+              {canEditProposals ? (
+                <div className="flex flex-wrap items-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC] p-1">
+                  {PROPOSAL_STATUSES.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => patchDraft({ status: st })}
+                      className={`rounded-full px-3 py-1 text-xs transition-all whitespace-nowrap ${
+                        draft.status === st
+                          ? st === 'Согласовано'
+                            ? 'bg-[#0D9488] font-semibold text-white'
+                            : st === 'Отправлено клиенту'
+                            ? 'bg-[#0284C7] font-semibold text-white'
+                            : 'bg-[#334155] font-semibold text-white'
+                          : 'font-medium text-[#4C6D7C] hover:bg-white'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold ${getStatusPillClass(
+                    draft.status
+                  )}`}
+                >
+                  {draft.status}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onDuplicateProposal(draft)}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0EA5E9]/20 bg-white px-3.5 text-xs font-medium text-[#0F2936] hover:border-[#0D9488]"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                Копия
-              </button>
-              <button
-                type="button"
-                onClick={() => onDeleteProposal(draft)}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-rose-200 bg-white px-3.5 text-xs font-medium text-[#E11D48] hover:bg-[#FFF1F2]"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Удалить
-              </button>
-              <button
-                type="button"
-                disabled={isExportingPdf}
-                onClick={handleDownloadPdf}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0284C7]/30 bg-[#F0F9FF] px-4 text-xs font-semibold text-[#0369A1] transition-colors hover:bg-[#0284C7] hover:text-white disabled:opacity-60"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {isExportingPdf ? 'Готовим PDF...' : 'Скачать .PDF'}
-              </button>
+              {canEditProposals && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateProposal(draft)}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0EA5E9]/20 bg-white px-3.5 text-xs font-medium text-[#0F2936] hover:border-[#0D9488]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Копия
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteProposal(draft)}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-rose-200 bg-white px-3.5 text-xs font-medium text-[#E11D48] hover:bg-[#FFF1F2]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Удалить
+                  </button>
+                </>
+              )}
+              {canExportPdf && (
+                <button
+                  type="button"
+                  disabled={isExportingPdf}
+                  onClick={handleDownloadPdf}
+                  className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0284C7]/30 bg-[#F0F9FF] px-4 text-xs font-semibold text-[#0369A1] transition-colors hover:bg-[#0284C7] hover:text-white disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {isExportingPdf ? 'Готовим PDF...' : 'Скачать .PDF'}
+                </button>
+              )}
 
               {linkedProject ? (
                 <button
@@ -532,14 +847,17 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleConvertClick}
-                  className="btn-pulse flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
-                >
-                  <FileCheck2 className="h-3.5 w-3.5" />
-                  Согласовано → В проект
-                </button>
+                canConvertToProject &&
+                canEditProposals && (
+                  <button
+                    type="button"
+                    onClick={handleConvertClick}
+                    className="btn-pulse flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
+                  >
+                    <FileCheck2 className="h-3.5 w-3.5" />
+                    Согласовано → В проект
+                  </button>
+                )
               )}
             </div>
           </div>
@@ -576,11 +894,209 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                 mobilePane === 'editor' ? 'block' : 'hidden lg:block'
               }`}
             >
-              {/* TEMPLATE SWITCHER: 3-STAGE vs 2-STAGE */}
+              {!canEditProposals && (
+                <div className="rounded-2xl border border-amber-300/75 bg-amber-50/90 px-4 py-3 text-xs text-[#92400E]">
+                  <span className="font-semibold">Режим просмотра КП:</span> все расчёты и
+                  предпросмотр А4 доступны для ознакомления, редактирование полей и шаблонов
+                  отключено для текущей роли.
+                </div>
+              )}
+              <fieldset disabled={!canEditProposals} className="space-y-5 min-w-0">
+              {/* STUDIO CUSTOM PROPOSAL TEMPLATES (STRICTLY STUDIO-SCOPED) */}
+              <section className="bento-card space-y-3 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F2936]">
+                    <BookmarkCheck className="h-4 w-4 text-[#0D9488]" />
+                    <span>Мои сохранённые шаблоны КП ({proposalTemplates.length})</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onSaveProposalTemplate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSaveTplName(
+                            draft.objectName.trim()
+                              ? `КП · ${draft.objectName.trim()}`
+                              : `Мой шаблон · ${selectedTariff.shortTitle}`
+                          );
+                          setSaveTplDesc('');
+                          setSaveTplError(null);
+                          setSaveTplOpen((v) => !v);
+                        }}
+                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[#0D9488]/30 bg-[#F0FDFA] px-2.5 text-[11px] font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white whitespace-nowrap"
+                      >
+                        <BookmarkPlus className="h-3 w-3" />
+                        Сохранить как мой шаблон
+                      </button>
+                    )}
+                    {onOpenStudioLibrary && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudioLibrary('proposals')}
+                        className="h-7 rounded-full border border-[#0EA5E9]/22 bg-white px-2.5 text-[11px] font-medium text-[#4C6D7C] hover:border-[#0284C7] hover:text-[#0284C7]"
+                      >
+                        Управление
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {proposalTemplates.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={
+                        proposalTemplates.some((t) => t.id === selectedStudioTplId)
+                          ? selectedStudioTplId
+                          : proposalTemplates[0]?.id || ''
+                      }
+                      onChange={(e) => setSelectedStudioTplId(e.target.value)}
+                      aria-label="Выбрать сохранённый шаблон КП"
+                      className="h-8 min-w-0 flex-1 rounded-xl border border-[#0EA5E9]/22 bg-white px-2.5 text-xs text-[#0F2936]"
+                    >
+                      {proposalTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.ratePerSqm.toLocaleString('ru-RU')} {t.currency}/{t.areaUnit})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetTpl =
+                          proposalTemplates.find((t) => t.id === selectedStudioTplId) ||
+                          proposalTemplates[0];
+                        if (!targetTpl || !draft) return;
+                        if (hasProposalManualEdits(draft)) {
+                          setPendingApplyTpl(targetTpl);
+                          return;
+                        }
+                        const applied = applyProposalTemplateToProposal(draft, targetTpl);
+                        setDraft(hydrateProposalDefaults(applied));
+                        onUpdateProposal(applied);
+                        onNotify(`Применён шаблон «${targetTpl.name}»`);
+                      }}
+                      className="btn-pulse h-8 shrink-0 rounded-full px-3.5 text-[11px] font-semibold whitespace-nowrap"
+                    >
+                      Применить
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#547585]">
+                    У студии ещё нет сохранённых шаблонов КП. Нажмите «Сохранить как мой шаблон»,
+                    чтобы переиспользовать текущие ставки, этапы и условия.
+                  </p>
+                )}
+
+                {pendingApplyTpl && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-3 text-xs text-[#78350F]">
+                    <div className="font-semibold">
+                      Применить «{pendingApplyTpl.name}» поверх текущих правок?
+                    </div>
+                    <p className="mt-0.5 text-[11px]">
+                      Имя клиента, объект и площадь сохранятся, а ставка, этапы и состав КП
+                      обновятся из шаблона.
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!draft) return;
+                          const applied = applyProposalTemplateToProposal(draft, pendingApplyTpl);
+                          setDraft(hydrateProposalDefaults(applied));
+                          onUpdateProposal(applied);
+                          onNotify(`Применён шаблон «${pendingApplyTpl.name}»`);
+                          setPendingApplyTpl(null);
+                        }}
+                        className="rounded-full bg-[#0D9488] px-3 py-1 text-[11px] font-semibold text-white"
+                      >
+                        Да, применить
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingApplyTpl(null)}
+                        className="rounded-full border border-amber-300 bg-white px-3 py-1 text-[11px] font-medium text-[#78350F]"
+                      >
+                        Отмена
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {saveTplOpen && onSaveProposalTemplate && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (saveTplLockRef.current || !draft) return;
+                      const cleanName = saveTplName.trim();
+                      if (!cleanName) {
+                        setSaveTplError('Введите название шаблона');
+                        return;
+                      }
+                      saveTplLockRef.current = true;
+                      const created = createProposalTemplateFromProposal(
+                        draft,
+                        cleanName,
+                        studioId,
+                        saveTplDesc
+                      );
+                      onSaveProposalTemplate(created, true);
+                      setSelectedStudioTplId(created.id);
+                      setSaveTplOpen(false);
+                      setSaveTplError(null);
+                      window.setTimeout(() => {
+                        saveTplLockRef.current = false;
+                      }, 500);
+                    }}
+                    className="space-y-2 rounded-xl border border-[#0D9488]/25 bg-[#F6FBFD] p-3"
+                  >
+                    {saveTplError && (
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#E11D48]">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{saveTplError}</span>
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      value={saveTplName}
+                      onChange={(e) => {
+                        setSaveTplName(e.target.value);
+                        if (saveTplError) setSaveTplError(null);
+                      }}
+                      placeholder="Название вашего шаблона КП *"
+                      className="h-8 w-full rounded-lg border border-[#0EA5E9]/22 bg-white px-2.5 text-xs text-[#0F2936]"
+                    />
+                    <input
+                      type="text"
+                      value={saveTplDesc}
+                      onChange={(e) => setSaveTplDesc(e.target.value)}
+                      placeholder="Описание (необязательно)"
+                      className="h-8 w-full rounded-lg border border-[#0EA5E9]/22 bg-white px-2.5 text-xs text-[#0F2936]"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSaveTplOpen(false)}
+                        className="h-7 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] text-[#4C6D7C]"
+                      >
+                        Отмена
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn-pulse inline-flex h-7 items-center gap-1 rounded-full px-3.5 text-[11px] font-semibold"
+                      >
+                        <Check className="h-3 w-3" />
+                        Сохранить
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </section>
+
+              {/* PAYMENT SCHEME, MEASUREMENTS & STAGES */}
               <section className="bento-card p-5">
-                <div className="text-[11px] font-semibold text-[#0D9488]">Шаблон КП</div>
+                <div className="text-[11px] font-semibold text-[#0D9488]">Схема и сроки</div>
                 <h2 className="text-base font-semibold text-[#0F2936]">
-                  Этапность оплаты и структура PDF
+                  Этапность оплаты, замеры и сроки
                 </h2>
 
                 <div className="mt-3 grid grid-cols-2 gap-2">
@@ -595,7 +1111,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   >
                     <div className="text-xs font-bold text-[#0F2936]">3 этапа · 30 / 50 / 20</div>
                     <div className="mt-1 text-[10px] leading-snug text-[#547585]">
-                      30–50 дней · аванс 10 000 ₽ · «Вне проекта» · «В проектную часть войдёт»
+                      С блоками «В проектную часть войдёт» и «Вне проекта»
                     </div>
                   </button>
 
@@ -610,66 +1126,302 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   >
                     <div className="text-xs font-bold text-[#0F2936]">2 этапа · 50 / 50</div>
                     <div className="mt-1 text-[10px] leading-snug text-[#547585]">
-                      30 дней · «Что ещё» · «В проект войдёт» · «БОНУС»
+                      С блоками «В проект войдёт», «Что ещё» и «БОНУС»
                     </div>
                   </button>
                 </div>
 
-                {/* Duration Label & Measurement Advance (3-stage) */}
-                <div className="mt-3.5 space-y-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                      Срок разработки проекта (в шапке КП)
+                {/* Overall Duration (Auto-recalculated from stages, manual override supported) */}
+                <div className="mt-4">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[#4C6D7C]">
+                      Общий срок выполнения проекта
                     </label>
-                    <input
-                      type="text"
-                      value={draft.durationLabel || ''}
-                      onChange={(e) => patchDraft({ durationLabel: e.target.value })}
-                      placeholder={isTwoStage ? '30 рабочих дней' : '30–50 рабочих дней'}
-                      className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs font-medium text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
-                    />
+                    {draft.isDurationLabelManual ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDraft({
+                            isDurationLabelManual: false,
+                            durationLabel: financials.autoDurationLabel,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0284C7] hover:underline"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        Авторасчёт ({financials.autoDurationLabel})
+                      </button>
+                    ) : (
+                      <span className="text-[10px] font-medium text-[#0D9488]">
+                        Авторасчёт по этапам
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={
+                      draft.isDurationLabelManual
+                        ? draft.durationLabel || ''
+                        : financials.autoDurationLabel
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      patchDraft({
+                        durationLabel: val,
+                        isDurationLabelManual: val.trim().length > 0,
+                      });
+                    }}
+                    placeholder={financials.autoDurationLabel}
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs font-medium text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                  />
+                </div>
+
+                {/* 3-MODE MEASUREMENTS CONTROL */}
+                <div className="mt-4 rounded-2xl border border-[#0EA5E9]/18 bg-[#F6FBFD] p-3.5">
+                  <div className="text-xs font-semibold text-[#0F2936]">Замеры объекта</div>
+                  <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl border border-[#0EA5E9]/16 bg-white p-1">
+                    {(
+                      [
+                        { id: 'deduct', label: 'Вычесть аванс' },
+                        { id: 'paid_green', label: 'Оплачены' },
+                        { id: 'exclude', label: 'Убрать из КП' },
+                      ] as Array<{ id: ProposalMeasurementMode; label: string }>
+                    ).map((opt) => {
+                      const active = financials.measurementMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectMeasurementMode(opt.id)}
+                          className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-all leading-tight ${
+                            active
+                              ? opt.id === 'paid_green'
+                                ? 'bg-[#059669] text-white shadow-xs'
+                                : opt.id === 'exclude'
+                                ? 'bg-[#475569] text-white shadow-xs'
+                                : 'bg-[#0D9488] text-white shadow-xs'
+                              : 'text-[#4C6D7C] hover:bg-[#F2FAFC]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  {!isTwoStage && (
-                    <div className="rounded-2xl border border-[#0D9488]/25 bg-[#F0FDFA]/80 p-3">
-                      <label className="flex cursor-pointer items-start gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={draft.deductMeasurementAdvance}
-                          onChange={(e) =>
-                            patchDraft({ deductMeasurementAdvance: e.target.checked })
-                          }
-                          className="mt-0.5 h-4 w-4 accent-[#0D9488]"
-                        />
-                        <span className="text-xs font-semibold text-[#0F2936]">
-                          Учесть аванс 10 000 ₽ за выезд/замеры (вычесть из 1-го этапа)
-                        </span>
-                      </label>
-                      {draft.deductMeasurementAdvance && (
-                        <div className="mt-2.5 flex items-center justify-between gap-2 pl-6">
-                          <span className="text-[11px] text-[#4C6D7C]">Сумма аванса:</span>
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              step={1000}
-                              value={draft.measurementAdvanceAmount}
+                  {financials.measurementMode !== 'exclude' && (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-[#4C6D7C]">
+                            {financials.measurementMode === 'paid_green'
+                              ? 'Оплаченная сумма, ₽'
+                              : 'Сумма аванса, ₽'}
+                          </label>
+                          <SafeNumberInput
+                            value={draft.measurementAdvanceAmount}
+                            resetKey={draft.id}
+                            min={0}
+                            onValueChange={(v) => patchDraft({ measurementAdvanceAmount: v })}
+                            ariaLabel="Сумма за замеры"
+                            className="h-8 w-full rounded-lg border border-[#0EA5E9]/24 bg-white px-2.5 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-[#4C6D7C]">
+                            Срок замеров
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <SafeNumberInput
+                              value={draft.measurementDurationValue ?? 3}
+                              resetKey={draft.id}
+                              min={1}
+                              onValueChange={(v) =>
+                                patchDraft({ measurementDurationValue: Math.max(1, v) })
+                              }
+                              ariaLabel="Срок замеров"
+                              className="h-8 w-16 rounded-lg border border-[#0EA5E9]/24 bg-white px-2 text-center font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                            />
+                            <select
+                              value={draft.measurementDurationUnit || 'working_days'}
                               onChange={(e) =>
                                 patchDraft({
-                                  measurementAdvanceAmount: Math.max(
-                                    0,
-                                    Math.round(Number(e.target.value) || 0)
-                                  ),
+                                  measurementDurationUnit: e.target.value as ProposalDurationUnit,
                                 })
                               }
-                              className="h-8 w-24 rounded-lg border border-[#0D9488]/30 bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
-                            />
-                            <span className="text-xs text-[#4C6D7C]">₽</span>
+                              aria-label="Единицы срока замеров"
+                              className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/24 bg-white px-2 text-xs font-medium text-[#0F2936]"
+                            >
+                              {PROPOSAL_DURATION_UNIT_OPTIONS.map((u) => (
+                                <option key={u.value} value={u.value}>
+                                  {u.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] leading-snug text-[#547585]">
+                        {financials.measurementMode === 'paid_green'
+                          ? 'Отображается зелёным как оплаченные замеры. Срок замеров входит в 1 этап и не прибавляется к общему сроку.'
+                          : 'Сумма вычитается из 1 этапа. Срок замеров входит в 1 этап и не прибавляется к общему сроку.'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* EDITABLE STAGES: TEXT, DURATION+UNIT, ROUND AMOUNT + AUTO % */}
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[#0F2936]">
+                        Этапы оплаты ({financials.stageShareSummary})
+                      </div>
+                      <div className="text-[10px] text-[#547585]">
+                        При правке сумм проценты пересчитываются автоматически до 100%
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleRoundStagesToThousand}
+                        className="rounded-full border border-[#0D9488]/30 bg-[#F0FDFA] px-2.5 py-1 text-[10px] font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white"
+                      >
+                        Округлить до 1 000 ₽
+                      </button>
+                      {financials.hasCustomStageAmounts && (
+                        <button
+                          type="button"
+                          onClick={handleResetCustomStageAmounts}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#0EA5E9]/25 bg-white px-2.5 py-1 text-[10px] font-semibold text-[#0284C7] hover:bg-[#F0F9FF]"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          Сбросить
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {financials.stages.map((st, idx) => (
+                    <div
+                      key={st.order}
+                      className="rounded-2xl border border-[#0EA5E9]/16 bg-white p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0F2936]">
+                          <span className="rounded-full bg-[#F0FDFA] px-2 py-0.5 font-mono text-[#0D9488]">
+                            {st.sharePercent}%
+                          </span>
+                          <span>Этап {st.order}</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {studioNotes.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveSnippetTarget((curr) =>
+                                  curr?.type === 'stage' && curr.idx === idx
+                                    ? null
+                                    : { type: 'stage', idx }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-full border border-[#0EA5E9]/22 bg-[#F6FBFD] px-2 py-0.5 text-[10px] font-medium text-[#0369A1] hover:border-[#0284C7]"
+                            >
+                              <StickyNote className="h-2.5 w-2.5" />
+                              Из записей
+                            </button>
+                          )}
+                          {st.deductedAdvance > 0 && (
+                            <span className="text-[10px] font-medium text-[#0D9488] whitespace-nowrap">
+                              К оплате: {formatCurrency(st.payableAmount)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={st.title}
+                        onChange={(e) => handleUpdateStageTitle(idx, e.target.value)}
+                        aria-label={`Название этапа ${st.order}`}
+                        className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 bg-[#F9FDFF] px-2.5 text-xs text-[#0F2936] focus:border-[#0284C7] focus:bg-white focus:outline-none"
+                      />
+
+                      {activeSnippetTarget?.type === 'stage' && activeSnippetTarget.idx === idx && (
+                        <div className="rounded-xl border border-[#0EA5E9]/22 bg-[#F6FBFD] p-2 space-y-1">
+                          <div className="text-[10px] font-semibold text-[#4C6D7C]">
+                            Вставить сохранённую запись в описание этапа:
+                          </div>
+                          <div className="max-h-32 space-y-1 overflow-y-auto">
+                            {studioNotes.map((note) => (
+                              <button
+                                key={note.id}
+                                type="button"
+                                onClick={() => {
+                                  const text = (note.content || note.title).trim();
+                                  handleUpdateStageTitle(idx, text);
+                                  setActiveSnippetTarget(null);
+                                  onNotify(`Текст «${note.title}» вставлен в этап ${st.order}`);
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg bg-white px-2 py-1.5 text-left text-[11px] hover:bg-[#F0FDFA]"
+                              >
+                                <span className="truncate font-medium text-[#0F2936]">
+                                  {note.title}
+                                </span>
+                                <span className="shrink-0 text-[10px] text-[#0D9488]">
+                                  Вставить
+                                </span>
+                              </button>
+                            ))}
                           </div>
                         </div>
                       )}
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="flex items-center gap-1.5">
+                          <SafeNumberInput
+                            value={st.durationValue}
+                            resetKey={`${draftResetKey}:st-dur-${idx}`}
+                            min={1}
+                            onValueChange={(v) => handleUpdateStageDurationValue(idx, v)}
+                            ariaLabel={`Срок этапа ${st.order}`}
+                            className="h-8 w-16 rounded-lg border border-[#0EA5E9]/22 bg-white px-2 text-center font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                          />
+                          <select
+                            value={st.durationUnit}
+                            onChange={(e) =>
+                              handleUpdateStageDurationUnit(
+                                idx,
+                                e.target.value as ProposalDurationUnit
+                              )
+                            }
+                            aria-label={`Единицы срока этапа ${st.order}`}
+                            className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/22 bg-white px-2 text-xs font-medium text-[#0F2936]"
+                          >
+                            {PROPOSAL_DURATION_UNIT_OPTIONS.map((u) => (
+                              <option key={u.value} value={u.value}>
+                                {u.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <SafeNumberInput
+                            value={st.rawAmount}
+                            resetKey={`${draftResetKey}:st-amt-${idx}:${financials.hasCustomStageAmounts ? 'custom' : financials.calculatedTotalBeforeCustomStages}`}
+                            min={0}
+                            onValueChange={(v) => handleUpdateStageAmount(idx, v)}
+                            ariaLabel={`Сумма этапа ${st.order}`}
+                            className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/22 bg-white px-2.5 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                          />
+                          <span className="text-xs font-medium text-[#547585]">₽</span>
+                        </div>
+                      </div>
                     </div>
-                  )}
+                  ))}
                 </div>
               </section>
 
@@ -720,13 +1472,13 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
-                        Имя заказчика
+                        Имя клиента
                       </label>
                       <input
                         type="text"
                         value={draft.clientName}
                         onChange={(e) => patchDraft({ clientName: e.target.value })}
-                        placeholder="Анна Соколова"
+                        placeholder="Необязательно"
                         className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
@@ -738,7 +1490,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                         type="text"
                         value={draft.clientContact}
                         onChange={(e) => patchDraft({ clientContact: e.target.value })}
-                        placeholder="+7 (978) 000-00-00"
+                        placeholder="+7 (900) 000-00-00"
                         className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
@@ -748,7 +1500,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                         type="text"
                         value={draft.city}
                         onChange={(e) => patchDraft({ city: e.target.value })}
-                        placeholder="Симферополь"
+                        placeholder="Москва"
                         className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                       />
                     </div>
@@ -768,19 +1520,17 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                       <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
                         Площадь, м²
                       </label>
-                      <input
-                        type="number"
-                        min={1}
-                        step="0.5"
-                        value={draft.areaSqm === 0 ? '' : draft.areaSqm}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const parsed = Number(raw);
-                          patchDraft({
-                            areaSqm:
-                              raw === '' ? 0 : Number.isFinite(parsed) ? Math.max(0, parsed) : 0,
-                          });
-                        }}
+                      <SafeNumberInput
+                        value={draft.areaSqm}
+                        resetKey={draft.id}
+                        allowDecimal
+                        allowEmptyZero
+                        min={0}
+                        placeholder="78"
+                        onValueChange={(v) =>
+                          patchDraft({ areaSqm: v, customStageAmounts: undefined })
+                        }
+                        ariaLabel="Площадь объекта в м²"
                         className={`h-9 w-full rounded-xl border bg-white px-3 font-mono text-xs font-semibold tabular-nums ${
                           financials.isAreaValid ? 'border-[#0EA5E9]/22' : 'border-[#E11D48]'
                         }`}
@@ -851,8 +1601,8 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                               {preset.subtitle}
                             </p>
                           </div>
-                          <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#0D9488]">
-                            {preset.defaultRatePerSqm.toLocaleString('ru-RU')} ₽/м²
+                          <span className="shrink-0 font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[#0D9488]">
+                            {preset.defaultRatePerSqm.toLocaleString('ru-RU')}&nbsp;₽/м²
                           </span>
                         </button>
                       );
@@ -868,7 +1618,10 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              patchDraft({ ratePerSqm: selectedTariff.defaultRatePerSqm })
+                              patchDraft({
+                                ratePerSqm: selectedTariff.defaultRatePerSqm,
+                                customStageAmounts: undefined,
+                              })
                             }
                             className="inline-flex items-center gap-0.5 text-[10px] text-[#0284C7] hover:underline"
                           >
@@ -877,16 +1630,14 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           </button>
                         )}
                       </div>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
+                      <SafeNumberInput
                         value={draft.ratePerSqm}
-                        onChange={(e) =>
-                          patchDraft({
-                            ratePerSqm: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                          })
+                        resetKey={`${draft.id}:${draft.tariffKey}`}
+                        min={0}
+                        onValueChange={(v) =>
+                          patchDraft({ ratePerSqm: v, customStageAmounts: undefined })
                         }
+                        ariaLabel="Ставка за квадратный метр"
                         className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
                       />
                     </div>
@@ -899,7 +1650,9 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                             <button
                               key={dt}
                               type="button"
-                              onClick={() => patchDraft({ discountType: dt })}
+                              onClick={() =>
+                                patchDraft({ discountType: dt, customStageAmounts: undefined })
+                              }
                               className={`rounded-full px-2 py-0.5 font-semibold ${
                                 draft.discountType === dt
                                   ? 'bg-[#0D9488] text-white'
@@ -911,133 +1664,142 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           ))}
                         </div>
                       </div>
-                      <input
-                        type="number"
+                      <SafeNumberInput
+                        value={draft.discountValue}
+                        resetKey={`${draft.id}:${draft.discountType}`}
+                        allowDecimal={draft.discountType === 'percent'}
                         min={0}
                         max={draft.discountType === 'percent' ? 100 : undefined}
-                        step={draft.discountType === 'percent' ? 1 : 1000}
-                        value={draft.discountValue}
-                        onChange={(e) => {
-                          const v = Math.max(0, Number(e.target.value) || 0);
+                        onValueChange={(v) =>
                           patchDraft({
                             discountValue:
                               draft.discountType === 'percent' ? Math.min(100, v) : Math.round(v),
-                          });
-                        }}
+                            customStageAmounts: undefined,
+                          })
+                        }
+                        ariaLabel="Размер скидки клиенту"
                         className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
                       />
                     </div>
                   </div>
 
-                  {/* RECOMMENDED DISCOUNT WIDGET (STRICTLY INSIDE PROPOSAL BUILDER ONLY) */}
-                  <div
-                    className={`rounded-2xl border p-3.5 ${
-                      discountRec.isCurrentOverFotLimit
-                        ? 'border-[#FDA4AF] bg-gradient-to-br from-[#FFF1F2] to-[#FFF7ED]'
-                        : 'border-[#0D9488]/28 bg-gradient-to-br from-[#F0FDFA] to-[#F0F9FF]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F2936]">
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#0D9488]" />
-                        <span>Рекомендуемая скидка (порог ФОТ {discountRec.fotLimitPercent}%)</span>
+                  {/* RECOMMENDED DISCOUNT WIDGET (STRICTLY FOR ROLES WITH MARGIN/FOT VIEW) */}
+                  {canViewMarginAndFot && (
+                    <div
+                      className={`rounded-2xl border p-3.5 ${
+                        discountRec.isCurrentOverFotLimit
+                          ? 'border-[#FDA4AF] bg-gradient-to-br from-[#FFF1F2] to-[#FFF7ED]'
+                          : 'border-[#0D9488]/28 bg-gradient-to-br from-[#F0FDFA] to-[#F0F9FF]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F2936]">
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#0D9488]" />
+                          <span>Рекомендуемая скидка (порог ФОТ {discountRec.fotLimitPercent}%)</span>
+                        </div>
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums whitespace-nowrap ${
+                            discountRec.isCurrentOverFotLimit
+                              ? 'bg-[#E11D48] text-white'
+                              : 'bg-white text-[#0D9488]'
+                          }`}
+                        >
+                          ФОТ {discountRec.currentFotPercent.toFixed(1)}%
+                        </span>
                       </div>
-                      <span
-                        className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                          discountRec.isCurrentOverFotLimit
-                            ? 'bg-[#E11D48] text-white'
-                            : 'bg-white text-[#0D9488]'
-                        }`}
-                      >
-                        ФОТ {discountRec.currentFotPercent.toFixed(1)}%
-                      </span>
-                    </div>
 
-                    <p className="mt-1 text-[11px] leading-relaxed text-[#4C6D7C]">
-                      Учитывает рост доли ФОТ при снижении суммы договора и сохраняет целевую
-                      маржинальность студии.
-                    </p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-[#4C6D7C]">
+                        Учитывает рост доли ФОТ при снижении суммы договора и сохраняет целевую
+                        маржинальность студии.
+                      </p>
 
-                    {/* Optional custom FOT input */}
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0EA5E9]/14 bg-white/85 px-3 py-2 text-[11px]">
-                      <span className="text-[#4C6D7C]">
-                        Прогноз ФОТ ({discountRec.isFotAutoEstimated ? 'авто 34%' : 'вручную'}):
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min={0}
-                          step={5000}
-                          value={
-                            draft.estimatedFotCost && draft.estimatedFotCost > 0
-                              ? draft.estimatedFotCost
-                              : ''
-                          }
-                          placeholder={String(discountRec.estimatedFotCost)}
-                          onChange={(e) => {
-                            const v = Math.max(0, Math.round(Number(e.target.value) || 0));
-                            patchDraft({ estimatedFotCost: v > 0 ? v : undefined });
-                          }}
-                          aria-label="Прогноз ФОТ проекта в рублях"
-                          className="h-7 w-24 rounded-lg border border-[#C5E6EC] bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
-                        />
-                        <span className="text-[#547585]">₽</span>
-                      </div>
-                    </div>
-
-                    <div className="mt-2.5 grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
-                      <div className="rounded-xl bg-white/85 px-3 py-2">
-                        <div className="text-[10px] font-sans text-[#547585]">Рекомендуем</div>
-                        <div className="mt-0.5 font-bold text-[#0D9488]">
-                          {formatCurrency(Math.max(0, discountRec.recommendedDiscountRub))} (
-                          {Math.max(0, discountRec.recommendedDiscountPercent)}%)
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0EA5E9]/14 bg-white/85 px-3 py-2 text-[11px]">
+                        <span className="text-[#4C6D7C]">
+                          Прогноз ФОТ ({discountRec.isFotAutoEstimated ? 'авто 34%' : 'вручную'}):
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <SafeNumberInput
+                            value={
+                              draft.estimatedFotCost && draft.estimatedFotCost > 0
+                                ? draft.estimatedFotCost
+                                : undefined
+                            }
+                            resetKey={draft.id}
+                            allowEmptyZero
+                            min={0}
+                            placeholder={String(discountRec.estimatedFotCost)}
+                            onValueChange={(v) =>
+                              patchDraft({ estimatedFotCost: v > 0 ? v : undefined })
+                            }
+                            ariaLabel="Прогноз ФОТ проекта в рублях"
+                            className="h-7 w-24 rounded-lg border border-[#C5E6EC] bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums text-[#0F2936]"
+                          />
+                          <span className="text-[#547585]">₽</span>
                         </div>
                       </div>
-                      <div className="rounded-xl bg-white/85 px-3 py-2">
-                        <div className="text-[10px] font-sans text-[#547585]">Потолок при ФОТ ≤ 45%</div>
-                        <div className="mt-0.5 font-bold text-[#0F2936]">
-                          {formatCurrency(Math.max(0, discountRec.maxSafeDiscountRub))} (
-                          {Math.max(0, discountRec.maxSafeDiscountPercent).toFixed(1)}%)
+
+                      <div className="mt-2.5 grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
+                        <div className="rounded-xl bg-white/85 px-3 py-2">
+                          <div className="text-[10px] font-sans text-[#547585]">Рекомендуем</div>
+                          <div className="mt-0.5 font-bold whitespace-nowrap text-[#0D9488]">
+                            {formatCurrency(Math.max(0, discountRec.recommendedDiscountRub))} (
+                            {Math.max(0, discountRec.recommendedDiscountPercent)}%)
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-white/85 px-3 py-2">
+                          <div className="text-[10px] font-sans text-[#547585]">
+                            Потолок при ФОТ ≤ {discountRec.fotLimitPercent}%
+                          </div>
+                          <div className="mt-0.5 font-bold whitespace-nowrap text-[#0F2936]">
+                            {formatCurrency(Math.max(0, discountRec.maxSafeDiscountRub))} (
+                            {Math.max(0, discountRec.maxSafeDiscountPercent).toFixed(1)}%)
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#4C6D7C]">
-                      <span>
-                        Итог со скидкой:{' '}
-                        <strong className="font-mono text-[#0F2936]">
-                          {formatCurrency(discountRec.resultingContractAtRecommended)}
-                        </strong>
-                      </span>
-                      <span>
-                        ФОТ станет:{' '}
-                        <strong className="font-mono text-[#0D9488]">
-                          {discountRec.resultingFotPercentAtRecommended.toFixed(1)}%
-                        </strong>{' '}
-                        · Маржа:{' '}
-                        <strong className="font-mono text-[#0F2936]">
-                          {discountRec.resultingMarginPercentAtRecommended.toFixed(0)}%
-                        </strong>
-                      </span>
-                    </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#4C6D7C]">
+                        <span>
+                          Итог со скидкой:{' '}
+                          <strong className="font-mono whitespace-nowrap text-[#0F2936]">
+                            {formatCurrency(discountRec.resultingContractAtRecommended)}
+                          </strong>
+                        </span>
+                        <span>
+                          ФОТ станет:{' '}
+                          <strong className="font-mono text-[#0D9488]">
+                            {discountRec.resultingFotPercentAtRecommended.toFixed(1)}%
+                          </strong>{' '}
+                          · Маржа:{' '}
+                          <strong className="font-mono text-[#0F2936]">
+                            {discountRec.resultingMarginPercentAtRecommended.toFixed(0)}%
+                          </strong>
+                        </span>
+                      </div>
 
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleApplyRecommendedDiscount('fixed')}
-                        className="btn-pulse flex h-8 flex-1 items-center justify-center gap-1 rounded-full px-3 text-[11px] font-semibold whitespace-nowrap"
-                      >
-                        Подставить {formatCurrency(Math.max(0, discountRec.recommendedDiscountRub))}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleApplyRecommendedDiscount('percent')}
-                        className="flex h-8 items-center justify-center rounded-full border border-[#0D9488]/30 bg-white px-3 text-[11px] font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white whitespace-nowrap"
-                      >
-                        В % ({Math.max(0, discountRec.recommendedDiscountPercent)}%)
-                      </button>
+                      {discountRec.recommendedDiscountRub > 0 ? (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleApplyRecommendedDiscount('fixed')}
+                            className="btn-pulse flex h-8 flex-1 items-center justify-center gap-1 rounded-full px-3 text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            Подставить {formatCurrency(Math.max(0, discountRec.recommendedDiscountRub))}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleApplyRecommendedDiscount('percent')}
+                            className="flex h-8 items-center justify-center rounded-full border border-[#0D9488]/30 bg-white px-3 text-[11px] font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white whitespace-nowrap"
+                          >
+                            В % ({Math.max(0, discountRec.recommendedDiscountPercent)}%)
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="mt-3 rounded-xl border border-amber-200/80 bg-white/90 px-3 py-2 text-[11px] font-medium text-[#7C5A10]">
+                          Скидка сейчас не рекомендуется: бюджет находится на границе лимита ФОТ.
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  )}
 
                   {/* Extra Options */}
                   <div className="space-y-1.5">
@@ -1060,6 +1822,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                                 extraOptions: draft.extraOptions.map((o) =>
                                   o.id === opt.id ? { ...o, enabled: !o.enabled } : o
                                 ),
+                                customStageAmounts: undefined,
                               })
                             }
                             className="h-4 w-4 shrink-0 accent-[#0D9488]"
@@ -1067,23 +1830,19 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           <span className="truncate font-medium text-[#0F2936]">{opt.title}</span>
                         </label>
                         <div className="flex shrink-0 items-center gap-1">
-                          <input
-                            type="number"
-                            min={0}
-                            step={1000}
+                          <SafeNumberInput
                             value={opt.price}
-                            onChange={(e) =>
+                            resetKey={`${draft.id}:opt-${opt.id}`}
+                            min={0}
+                            onValueChange={(v) =>
                               patchDraft({
                                 extraOptions: draft.extraOptions.map((o) =>
-                                  o.id === opt.id
-                                    ? {
-                                        ...o,
-                                        price: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                                      }
-                                    : o
+                                  o.id === opt.id ? { ...o, price: v } : o
                                 ),
+                                customStageAmounts: undefined,
                               })
                             }
+                            ariaLabel={`Стоимость опции ${opt.title}`}
                             className="h-7 w-20 rounded-lg border border-[#0EA5E9]/20 bg-white px-2 text-right font-mono text-xs font-semibold"
                           />
                           <span className="text-[11px] text-[#547585]">₽</span>
@@ -1094,7 +1853,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                 </div>
               </section>
 
-              {/* BLOCK C: TEMPLATE SECTIONS & WHAT CLIENT RECEIVES ON HAND */}
+              {/* BLOCK C: PROJECT SCOPE, HANDOVER & CONTACTS */}
               <section className="bento-card space-y-4 p-5">
                 <div className="border-b border-[#0EA5E9]/12 pb-3">
                   <div className="text-[11px] font-semibold text-[#0D9488]">Блок В</div>
@@ -1103,7 +1862,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   </h2>
                 </div>
 
-                {/* Main Deliverables («В проектную часть войдёт» or «В проект войдёт») */}
+                {/* Main Deliverables */}
                 <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
                   <div className="mb-2 text-xs font-semibold text-[#0F2936]">
                     {isTwoStage ? 'В проект войдёт' : 'В проектную часть войдёт'} (
@@ -1122,7 +1881,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           type="button"
                           onClick={() => removeFromStringList('deliverables', idx)}
                           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
-                          aria-label="Удалить"
+                          aria-label="Удалить пункт"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1151,7 +1910,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   </div>
                 </div>
 
-                {/* Template-Specific Section: 3-stage «Вне проекта» OR 2-stage «Что ещё» + «БОНУС» */}
+                {/* Scheme-Specific Section: 3-stage «Вне проекта» OR 2-stage «Что ещё» + «БОНУС» */}
                 {!isTwoStage ? (
                   <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
                     <div className="mb-2 text-xs font-semibold text-[#0F2936]">
@@ -1172,7 +1931,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                             type="button"
                             onClick={() => removeFromStringList('outsideProjectItems', idx)}
                             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
-                            aria-label="Удалить"
+                            aria-label="Удалить пункт"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1221,7 +1980,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                               type="button"
                               onClick={() => removeFromStringList('whatsMoreItems', idx)}
                               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
-                              aria-label="Удалить"
+                              aria-label="Удалить пункт"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -1253,7 +2012,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                     <div className="rounded-2xl border border-[#0D9488]/25 bg-[#F0FDFA]/80 p-3">
                       <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#0F766E]">
                         <Gift className="h-3.5 w-3.5" />
-                        БОНУС для заказчика
+                        БОНУС для клиента
                       </label>
                       <textarea
                         rows={3}
@@ -1265,7 +2024,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   </>
                 )}
 
-                {/* «Что вы получаете на руки» (replaces «Формат выдачи») */}
+                {/* «Что вы получаете на руки» */}
                 <div className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
                   <div className="mb-2 text-xs font-semibold text-[#0F2936]">
                     Что вы получаете на руки ({handoverItems.length})
@@ -1283,7 +2042,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           type="button"
                           onClick={() => removeFromStringList('handoverItems', idx)}
                           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
-                          aria-label="Удалить"
+                          aria-label="Удалить пункт"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1312,6 +2071,65 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   </div>
                 </div>
 
+                {/* Optional Comment with 1-click insert from Studio Notes */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[#4C6D7C]">
+                      Комментарий внизу КП (необязательно)
+                    </label>
+                    {studioNotes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveSnippetTarget((curr) =>
+                            curr?.type === 'notes' ? null : { type: 'notes' }
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-[#0EA5E9]/22 bg-[#F6FBFD] px-2 py-0.5 text-[10px] font-semibold text-[#0369A1] hover:border-[#0284C7]"
+                      >
+                        <StickyNote className="h-2.5 w-2.5" />
+                        Вставить из записей
+                      </button>
+                    )}
+                  </div>
+                  {activeSnippetTarget?.type === 'notes' && (
+                    <div className="mb-2 rounded-xl border border-[#0EA5E9]/22 bg-[#F6FBFD] p-2 space-y-1">
+                      <div className="max-h-36 space-y-1 overflow-y-auto">
+                        {studioNotes.map((note) => (
+                          <button
+                            key={note.id}
+                            type="button"
+                            onClick={() => {
+                              const snippet = [note.content || note.title, note.url]
+                                .filter(Boolean)
+                                .join(' ');
+                              const existing = (draft.extraNotes || '').trim();
+                              patchDraft({
+                                extraNotes: existing ? `${existing}\n${snippet}` : snippet,
+                              });
+                              setActiveSnippetTarget(null);
+                              onNotify(`Вставлено: «${note.title}»`);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-left text-[11px] hover:bg-[#F0FDFA]"
+                          >
+                            <span className="truncate font-medium text-[#0F2936]">{note.title}</span>
+                            <span className="shrink-0 text-[10px] font-semibold text-[#0D9488]">
+                              Вставить
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <textarea
+                    rows={2}
+                    value={draft.extraNotes || ''}
+                    onChange={(e) => patchDraft({ extraNotes: e.target.value })}
+                    placeholder="Оставьте пустым, если комментарий не нужен"
+                    className="w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 py-2 text-xs text-[#0F2936] focus:border-[#0284C7] focus:outline-none"
+                  />
+                </div>
+
                 {/* Studio Contacts */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
@@ -1334,12 +2152,24 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                       type="text"
                       value={draft.studioEmail}
                       onChange={(e) => patchDraft({ studioEmail: e.target.value })}
-                      placeholder="hello@yourstudio.ru"
+                      placeholder="email@studio.ru"
                       className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
                     />
                   </div>
                 </div>
+
+                {/* Optional Signature Block (OFF by default) */}
+                <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#0EA5E9]/14 bg-[#F8FCFD] px-3 py-2 text-xs text-[#4C6D7C]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.showSignatureBlock)}
+                    onChange={(e) => patchDraft({ showSignatureBlock: e.target.checked })}
+                    className="h-4 w-4 accent-[#0D9488]"
+                  />
+                  <span>Добавить блок подписей в конец документа</span>
+                </label>
               </section>
+              </fieldset>
             </div>
 
             {/* RIGHT: LIVE A4 DOCUMENT PREVIEW */}
@@ -1350,7 +2180,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
             >
               <article
                 id="proposal-print-sheet"
-                className="mx-auto rounded-[24px] border border-[#0EA5E9]/18 bg-white p-6 text-[#0F2936] shadow-[0_18px_48px_-18px_rgba(15,41,54,0.16)] sm:p-9"
+                className="mx-auto rounded-[24px] border border-[#0EA5E9]/18 bg-white p-5 text-[#0F2936] shadow-[0_18px_48px_-18px_rgba(15,41,54,0.16)] sm:p-9"
               >
                 {/* Document Masthead */}
                 <header className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0D9488] pb-5">
@@ -1370,30 +2200,28 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   </div>
                 </header>
 
-                {/* Passport Strip */}
+                {/* Passport Strip (empty fields automatically omitted) */}
                 <div className="mt-5 grid grid-cols-1 gap-3 rounded-2xl border border-[#D4ECF1] bg-[#F4FAFC] p-4 sm:grid-cols-3">
                   <div className="sm:col-span-2">
                     <div className="text-base font-bold text-[#0F2936]">
-                      {draft.objectName.trim() || 'Дизайн-проект интерьера'}
+                      {previewObjectHeading}
                     </div>
-                    <div className="mt-1 text-xs text-[#4C6D7C]">
-                      {[draft.objectType, draft.city ? `г. ${draft.city}` : '', `${financials.safeAreaSqm} м²`]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </div>
-                    {(draft.clientName || draft.clientContact) && (
+                    {previewPassportMeta && (
+                      <div className="mt-1 text-xs text-[#4C6D7C]">{previewPassportMeta}</div>
+                    )}
+                    {previewClientLine && (
                       <div className="mt-1 text-xs text-[#547585]">
-                        Заказчик: {[draft.clientName, draft.clientContact].filter(Boolean).join(' · ')}
+                        Клиент: {previewClientLine}
                       </div>
                     )}
                   </div>
                   <div className="sm:text-right">
-                    <div className="text-[11px] text-[#547585]">Срок разработки</div>
-                    <div className="mt-0.5 text-sm font-bold text-[#0D9488]">
-                      {draft.durationLabel || getDefaultDurationLabel(draft.paymentTemplate)}
+                    <div className="text-[11px] text-[#547585]">Срок выполнения</div>
+                    <div className="mt-0.5 text-sm font-bold whitespace-nowrap text-[#0D9488]">
+                      {financials.effectiveDurationLabel}
                     </div>
-                    <div className="mt-1 text-[11px] text-[#4C6D7C]">
-                      {isTwoStage ? 'Оплата: 50% / 50%' : 'Оплата: 30% / 50% / 20%'}
+                    <div className="mt-1 text-[11px] text-[#4C6D7C] whitespace-nowrap">
+                      Оплата: {financials.stageShareSummary}
                     </div>
                   </div>
                 </div>
@@ -1401,76 +2229,129 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                 {/* Cost Table */}
                 <section className="mt-6">
                   <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
-                    Стоимость — {selectedTariff.title}
+                    Стоимость: {selectedTariff.title}
                   </h3>
-                  <div className="mt-2.5 divide-y divide-[#E6F4F7] text-xs">
-                    <div className="flex items-center justify-between gap-3 py-2">
+                  <div className="mt-2.5 divide-y divide-[#E6F4F7] text-xs sm:text-[13px]">
+                    <div className="flex items-center justify-between gap-3 py-2.5">
                       <span>
-                        {selectedTariff.title} ({financials.safeAreaSqm} м² ×{' '}
-                        {formatCurrency(financials.ratePerSqm)}/м²)
+                        {selectedTariff.title} ({financials.safeAreaSqm}&nbsp;м² ×{' '}
+                        <span className="whitespace-nowrap">
+                          {formatCurrency(financials.ratePerSqm)}/м²
+                        </span>
+                        )
                       </span>
-                      <span className="font-mono font-semibold tabular-nums">
+                      <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatCurrency(financials.baseDesignTotal)}
                       </span>
                     </div>
 
                     {enabledExtras.map((opt) => (
-                      <div key={opt.id} className="flex items-center justify-between gap-3 py-2">
+                      <div key={opt.id} className="flex items-center justify-between gap-3 py-2.5">
                         <span>Доп. опция: {opt.title}</span>
-                        <span className="font-mono font-semibold tabular-nums">
+                        <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
                           +{formatCurrency(opt.price)}
                         </span>
                       </div>
                     ))}
+                  </div>
 
-                    {financials.discountAmount > 0 && (
-                      <div className="flex items-center justify-between gap-3 py-2 text-[#0D9488]">
-                        <span>
-                          Персональная скидка ({financials.discountEffectivePercent.toFixed(1)}%)
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums">
-                          −{formatCurrency(financials.discountAmount)}
-                        </span>
+                  {/* COLORED DISCOUNT CALLOUT BLOCK: SHOWN ONLY WHEN DISCOUNT > 0 */}
+                  {financials.discountAmount > 0 ? (
+                    <div className="mt-3 rounded-2xl border border-[#0D9488]/40 bg-gradient-to-r from-[#ECFDF5] via-[#F0FDFA] to-[#E0F2FE]/60 p-4">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#0F766E]">
+                        <Tag className="h-3.5 w-3.5 text-[#0D9488]" />
+                        <span>Персональное предложение со скидкой</span>
                       </div>
-                    )}
-
-                    <div className="mt-1 flex items-center justify-between gap-3 rounded-xl bg-[#F0FDFA] px-3 py-2.5 text-sm font-bold text-[#0F2936]">
+                      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <div className="rounded-xl bg-white/80 px-3 py-2">
+                          <div className="text-[11px] text-[#547585]">Сумма до скидки</div>
+                          <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[#64748B] line-through whitespace-nowrap">
+                            {formatCurrency(financials.subtotalBeforeDiscount)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-white/80 px-3 py-2">
+                          <div className="text-[11px] text-[#0F766E]">
+                            Скидка ({financials.discountEffectivePercent.toFixed(1)}%)
+                          </div>
+                          <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-[#059669] whitespace-nowrap">
+                            −{formatCurrency(financials.discountAmount)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-[#0D9488] px-3 py-2 text-white">
+                          <div className="text-[11px] text-[#CCFBF1]">
+                            Итого ({formatCurrency(financials.effectiveRatePerSqm)}/м²)
+                          </div>
+                          <div className="mt-0.5 font-mono text-base font-bold tabular-nums whitespace-nowrap">
+                            {formatCurrency(financials.finalTotal)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex items-center justify-between gap-3 rounded-xl bg-[#F0FDFA] px-3.5 py-3 text-sm font-bold text-[#0F2936]">
                       <span>
-                        Итого по проекту ({formatCurrency(financials.effectiveRatePerSqm)} / м²)
+                        Итого по проекту (
+                        <span className="whitespace-nowrap">
+                          {formatCurrency(financials.effectiveRatePerSqm)}/м²
+                        </span>
+                        )
                       </span>
-                      <span className="font-mono text-base tabular-nums text-[#0D9488]">
+                      <span className="font-mono text-base tabular-nums whitespace-nowrap text-[#0D9488]">
                         {formatCurrency(financials.finalTotal)}
                       </span>
                     </div>
-                  </div>
+                  )}
                 </section>
 
                 {/* Payment Stages */}
                 <section className="mt-6">
                   <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
-                    {isTwoStage
-                      ? 'Порядок оплаты — 2 этапа (50% / 50%)'
-                      : 'Порядок оплаты — 3 этапа (30% / 50% / 20%)'}
+                    Порядок оплаты: {financials.stages.length}{' '}
+                    {financials.stages.length === 2 ? 'этапа' : 'этапа'} (
+                    {financials.stageShareSummary})
                   </h3>
-                  <div className="mt-2.5 divide-y divide-[#E6F4F7] text-xs">
+
+                  {/* GREEN PAID MEASUREMENTS CALLOUT (MODE = paid_green) */}
+                  {financials.measurementMode === 'paid_green' &&
+                    financials.measurementPaidAmount > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#10B981]/40 bg-[#ECFDF5] px-3.5 py-2.5 text-xs text-[#065F46]">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#059669]" />
+                          <span>
+                            Замеры оплачены · срок {financials.measurementDurationFormatted}{' '}
+                            (входит в 1 этап)
+                          </span>
+                        </div>
+                        <span className="font-mono font-bold tabular-nums whitespace-nowrap text-[#047857]">
+                          {formatCurrency(financials.measurementPaidAmount)}
+                        </span>
+                      </div>
+                    )}
+
+                  <div className="mt-2.5 divide-y divide-[#E6F4F7] text-xs sm:text-[13px]">
                     {financials.stages.map((st) => (
                       <div
                         key={st.order}
                         className="flex flex-wrap items-start justify-between gap-2 py-2.5"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-[#0F2936]">{st.title}</div>
+                          <div className="flex items-start gap-2 font-semibold text-[#0F2936]">
+                            <span className="mt-0.5 shrink-0 rounded-md bg-[#F0FDFA] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0D9488]">
+                              {st.sharePercent}%
+                            </span>
+                            <span>{st.title}</span>
+                          </div>
                           {st.note && (
-                            <div className="mt-0.5 text-[11px] font-medium text-[#0D9488]">
+                            <div className="mt-1 pl-9 text-[11px] font-medium text-[#0D9488]">
                               {st.note}
                             </div>
                           )}
                         </div>
                         <div className="flex shrink-0 items-baseline gap-3 font-mono tabular-nums">
-                          <span className="text-[11px] text-[#547585]">
-                            {st.workingDays} раб. дн.
+                          <span className="text-[11px] text-[#547585] whitespace-nowrap">
+                            {st.durationFormatted}
                           </span>
-                          <span className="font-bold text-[#0F2936]">
+                          <span className="font-bold text-[#0F2936] whitespace-nowrap">
                             {formatCurrency(st.payableAmount)}
                           </span>
                         </div>
@@ -1479,51 +2360,63 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                   </div>
                 </section>
 
-                {/* Template Section 1: Deliverables */}
-                <section className="mt-6">
-                  <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
-                    {isTwoStage ? 'В проект войдёт' : 'В проектную часть войдёт'}
-                  </h3>
-                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B]">
-                    {draft.deliverables.filter((s) => s.trim()).map((item, idx) => (
-                      <li key={idx} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D9488]" />
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-
-                {/* Template Section 2: 3-stage «Вне проекта» OR 2-stage «Что ещё» + «БОНУС» */}
-                {!isTwoStage ? (
+                {/* Deliverables */}
+                {draft.deliverables.some((s) => s.trim()) && (
                   <section className="mt-6">
                     <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
-                      Вне проекта
+                      {isTwoStage ? 'В проект войдёт' : 'В проектную часть войдёт'}
                     </h3>
-                    <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#4C6D7C]">
-                      {outsideItems.filter((s) => s.trim()).map((item, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#94B4C2]" />
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                ) : (
-                  <>
-                    <section className="mt-6">
-                      <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
-                        Что ещё
-                      </h3>
-                      <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B]">
-                        {whatsMoreItems.filter((s) => s.trim()).map((item, idx) => (
+                    <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B] sm:text-[13px]">
+                      {draft.deliverables
+                        .filter((s) => s.trim())
+                        .map((item, idx) => (
                           <li key={idx} className="flex items-start gap-2">
-                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0284C7]" />
+                            <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D9488]" />
                             <span>{item}</span>
                           </li>
                         ))}
+                    </ul>
+                  </section>
+                )}
+
+                {/* Scheme Section 2: 3-stage «Вне проекта» OR 2-stage «Что ещё» + «БОНУС» */}
+                {!isTwoStage ? (
+                  outsideItems.some((s) => s.trim()) && (
+                    <section className="mt-6">
+                      <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                        Вне проекта
+                      </h3>
+                      <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#4C6D7C] sm:text-[13px]">
+                        {outsideItems
+                          .filter((s) => s.trim())
+                          .map((item, idx) => (
+                            <li key={idx} className="flex items-start gap-2">
+                              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#94B4C2]" />
+                              <span>{item}</span>
+                            </li>
+                          ))}
                       </ul>
                     </section>
+                  )
+                ) : (
+                  <>
+                    {whatsMoreItems.some((s) => s.trim()) && (
+                      <section className="mt-6">
+                        <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                          Что ещё
+                        </h3>
+                        <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B] sm:text-[13px]">
+                          {whatsMoreItems
+                            .filter((s) => s.trim())
+                            .map((item, idx) => (
+                              <li key={idx} className="flex items-start gap-2">
+                                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0284C7]" />
+                                <span>{item}</span>
+                              </li>
+                            ))}
+                        </ul>
+                      </section>
+                    )}
 
                     {(draft.bonusText || '').trim() && (
                       <section className="mt-5 rounded-2xl border border-[#0D9488]/35 bg-[#F0FDFA] p-4">
@@ -1531,7 +2424,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                           <Gift className="h-4 w-4" />
                           <span>БОНУС</span>
                         </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-[#0F2936]">
+                        <p className="mt-1.5 text-xs leading-relaxed text-[#0F2936] sm:text-[13px]">
                           {draft.bonusText}
                         </p>
                       </section>
@@ -1540,19 +2433,50 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                 )}
 
                 {/* «Что вы получаете на руки» */}
-                <section className="mt-6">
-                  <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
-                    Что вы получаете на руки
-                  </h3>
-                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B]">
-                    {handoverItems.filter((s) => s.trim()).map((item, idx) => (
-                      <li key={idx} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D9488]" />
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
+                {handoverItems.some((s) => s.trim()) && (
+                  <section className="mt-6">
+                    <h3 className="border-b border-[#0D9488]/40 pb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#0F2936]">
+                      Что вы получаете на руки
+                    </h3>
+                    <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#1F3D4B] sm:text-[13px]">
+                      {handoverItems
+                        .filter((s) => s.trim())
+                        .map((item, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0D9488]" />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                    </ul>
+                  </section>
+                )}
+
+                {/* Optional Extra Notes */}
+                {(draft.extraNotes || '').trim() && (
+                  <p className="mt-5 rounded-xl bg-[#F8FCFD] px-3.5 py-2.5 text-xs leading-relaxed text-[#4C6D7C]">
+                    {draft.extraNotes.trim()}
+                  </p>
+                )}
+
+                {/* Optional Signature Block (hidden by default) */}
+                {draft.showSignatureBlock && (
+                  <div className="mt-7 grid grid-cols-2 gap-6 border-t border-[#E2EFF4] pt-5 text-xs text-[#4C6D7C]">
+                    <div>
+                      <div className="font-semibold text-[#0F2936]">
+                        {getDisplayStudioName(brandSettings)}
+                      </div>
+                      <div className="mt-6 border-b border-[#94B4C2]" />
+                      <div className="mt-1 text-[10px] text-[#7A9AA8]">Подпись / дата</div>
+                    </div>
+                    <div>
+                      <div className="font-semibold text-[#0F2936]">
+                        {draft.clientName.trim() || 'Клиент'}
+                      </div>
+                      <div className="mt-6 border-b border-[#94B4C2]" />
+                      <div className="mt-1 text-[10px] text-[#7A9AA8]">Подпись / дата</div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Document Footer */}
                 <footer className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-[#DDF0F4] pt-4 text-[11px] text-[#547585]">
@@ -1561,15 +2485,7 @@ export const ProposalBuilderView: React.FC<ProposalBuilderViewProps> = ({
                       .filter(Boolean)
                       .join(' · ')}
                   </span>
-                  <span>
-                    {[
-                      getBrandContacts(brandSettings),
-                      draft.studioPhone,
-                      draft.studioEmail,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
+                  {previewContactFooter && <span>{previewContactFooter}</span>}
                 </footer>
               </article>
             </div>

@@ -12,6 +12,11 @@ import {
   ProjectStatus,
   StudioExpense,
   StudioExpenseCategory,
+  StudioNoteCategory,
+  StudioNoteEntry,
+  StudioProposalTemplate,
+  StudioWorkStageTemplate,
+  StudioWorkStageTemplateItem,
   TeamMember,
   WorkSubStage,
   WorklogEntry,
@@ -266,6 +271,139 @@ function normalizeStudioExpense(raw: unknown, idx: number): StudioExpense {
   };
 }
 
+const VALID_NOTE_CATEGORIES: StudioNoteCategory[] = [
+  'Заметка',
+  'Типовой текст КП',
+  'Этап / Условие',
+  'Ссылка',
+  'Чек-лист',
+];
+
+function normalizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((s): s is string => typeof s === 'string');
+}
+
+function normalizeProposalTemplate(raw: unknown, idx: number): StudioProposalTemplate {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Partial<StudioProposalTemplate>;
+  const paymentTemplate =
+    item.paymentTemplate === '2-stage-50-50' ? '2-stage-50-50' : '3-stage-30-50-20';
+  const tariffKey =
+    item.tariffKey === 'planning' || item.tariffKey === 'working' || item.tariffKey === 'full'
+      ? item.tariffKey
+      : 'full';
+  const measurementMode =
+    item.measurementMode === 'deduct' ||
+    item.measurementMode === 'paid_green' ||
+    item.measurementMode === 'exclude'
+      ? item.measurementMode
+      : 'deduct';
+  const nowIso = new Date().toISOString();
+
+  return {
+    id: safeString(item.id, `kptpl_norm_${idx}`),
+    studioId: safeString(item.studioId, ''),
+    name: safeString(item.name, `Шаблон КП ${idx + 1}`),
+    description: safeString(item.description) || undefined,
+    tariffKey,
+    ratePerSqm: Math.round(safeNonNegativeNumber(item.ratePerSqm, 3500)),
+    currency: safeString(item.currency, '₽') || '₽',
+    areaUnit: safeString(item.areaUnit, 'м²') || 'м²',
+    paymentTemplate,
+    stageShares: Array.isArray(item.stageShares)
+      ? item.stageShares.map((n) => Math.max(0, Math.round(safeNumber(n, 0))))
+      : paymentTemplate === '2-stage-50-50'
+      ? [50, 50]
+      : [30, 50, 20],
+    stageTitles: normalizeStringArray(item.stageTitles),
+    stageDurations: Array.isArray(item.stageDurations)
+      ? item.stageDurations.map((n) => Math.max(1, Math.round(safeNumber(n, 10))))
+      : paymentTemplate === '2-stage-50-50'
+      ? [15, 15]
+      : [10, 20, 10],
+    stageDurationUnits: Array.isArray(item.stageDurationUnits)
+      ? item.stageDurationUnits.map((u) =>
+          u === 'days' || u === 'weeks' || u === 'working_days' ? u : 'working_days'
+        )
+      : [],
+    measurementMode,
+    measurementAdvanceAmount: Math.round(safeNonNegativeNumber(item.measurementAdvanceAmount, 10000)),
+    measurementDurationValue: Math.max(1, Math.round(safeNumber(item.measurementDurationValue, 3))),
+    measurementDurationUnit:
+      item.measurementDurationUnit === 'days' ||
+      item.measurementDurationUnit === 'weeks' ||
+      item.measurementDurationUnit === 'working_days'
+        ? item.measurementDurationUnit
+        : 'working_days',
+    deliverables: normalizeStringArray(item.deliverables),
+    outsideProjectItems: normalizeStringArray(item.outsideProjectItems),
+    whatsMoreItems: normalizeStringArray(item.whatsMoreItems),
+    bonusText: safeString(item.bonusText, ''),
+    handoverItems: normalizeStringArray(item.handoverItems),
+    extraNotes: safeString(item.extraNotes, ''),
+    createdAt: safeString(item.createdAt, nowIso),
+    updatedAt: safeString(item.updatedAt, nowIso),
+  };
+}
+
+function normalizeWorkStageTemplateItem(
+  raw: unknown,
+  idx: number
+): StudioWorkStageTemplateItem {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Partial<StudioWorkStageTemplateItem>;
+  return {
+    id: safeString(item.id, `wst_item_norm_${idx}`),
+    title: safeString(item.title, `Этап ${idx + 1}`),
+    durationValue: Math.max(1, Math.round(safeNumber(item.durationValue, 5))),
+    durationUnit: item.durationUnit === 'weeks' ? 'weeks' : 'days',
+    defaultRole: safeString(item.defaultRole, 'Дизайнер'),
+    paymentStageIndex:
+      typeof item.paymentStageIndex === 'number' && Number.isFinite(item.paymentStageIndex)
+        ? Math.max(0, Math.round(item.paymentStageIndex))
+        : 0,
+    note: safeString(item.note) || undefined,
+  };
+}
+
+function normalizeWorkStageTemplate(raw: unknown, idx: number): StudioWorkStageTemplate {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Partial<StudioWorkStageTemplate>;
+  const nowIso = new Date().toISOString();
+  return {
+    id: safeString(item.id, `wstpl_norm_${idx}`),
+    studioId: safeString(item.studioId, ''),
+    name: safeString(item.name, `Шаблон этапов ${idx + 1}`),
+    description: safeString(item.description) || undefined,
+    stages: Array.isArray(item.stages)
+      ? item.stages.map((st, sIdx) => normalizeWorkStageTemplateItem(st, sIdx))
+      : [],
+    createdAt: safeString(item.createdAt, nowIso),
+    updatedAt: safeString(item.updatedAt, nowIso),
+  };
+}
+
+function normalizeStudioNote(raw: unknown, idx: number): StudioNoteEntry {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Partial<StudioNoteEntry>;
+  const nowIso = new Date().toISOString();
+  const category: StudioNoteCategory = VALID_NOTE_CATEGORIES.includes(
+    item.category as StudioNoteCategory
+  )
+    ? (item.category as StudioNoteCategory)
+    : 'Заметка';
+  return {
+    id: safeString(item.id, `note_norm_${idx}`),
+    studioId: safeString(item.studioId, ''),
+    projectId: safeString(item.projectId) || undefined,
+    title: safeString(item.title, 'Запись'),
+    content: safeString(item.content, ''),
+    category,
+    tag: safeString(item.tag, ''),
+    url: safeString(item.url) || undefined,
+    date: safeString(item.date, nowIso.slice(0, 10)),
+    createdAt: safeString(item.createdAt, nowIso),
+    updatedAt: safeString(item.updatedAt, nowIso),
+  };
+}
+
 /**
  * Pure, zero-circular-import snapshot normalizer for localStorage and Supabase payloads.
  * Guarantees every array, number, and nested object has a safe fallback (`?? []`, `?? 0`, `?? {}`)
@@ -327,6 +465,15 @@ export function normalizeAppData(raw: unknown): AppData | null {
       : [],
     proposals: Array.isArray(candidate.proposals)
       ? (candidate.proposals as CommercialProposal[])
+      : [],
+    proposalTemplates: Array.isArray(candidate.proposalTemplates)
+      ? candidate.proposalTemplates.map((t, idx) => normalizeProposalTemplate(t, idx))
+      : [],
+    workStageTemplates: Array.isArray(candidate.workStageTemplates)
+      ? candidate.workStageTemplates.map((t, idx) => normalizeWorkStageTemplate(t, idx))
+      : [],
+    studioNotes: Array.isArray(candidate.studioNotes)
+      ? candidate.studioNotes.map((n, idx) => normalizeStudioNote(n, idx))
       : [],
   };
 }
