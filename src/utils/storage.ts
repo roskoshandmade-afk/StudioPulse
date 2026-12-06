@@ -7,6 +7,10 @@ import {
   isGenericStudioName,
   PLATFORM_BRAND_NAME,
 } from './rolesAndBrand';
+import {
+  createStandardProposalTemplates,
+  createStandardWorkStageTemplates,
+} from './studioTemplates';
 
 export const STORAGE_KEY = 'studio_pulse_sandbox_data_v1';
 export const SYNC_META_KEY = 'studio_pulse_sandbox_sync_meta_v1';
@@ -43,15 +47,19 @@ export function getStudioSyncMetaKey(studioId?: string | null): string {
   return SYNC_META_KEY;
 }
 
-export function createCleanStudioStarterData(studioName?: string): AppData {
+export function createCleanStudioStarterData(studioName?: string, studioId?: string): AppData {
   const rawName = (studioName || '').trim();
   const cleanName = rawName && !isGenericStudioName(rawName) ? rawName : '';
+  const safeStudioId = (studioId || '').trim();
   const base = createEmptyData();
   const brandSettings: StudioBrandSettings = {
     ...DEFAULT_BRAND_SETTINGS,
     studioName: cleanName,
     isConfigured: false,
   };
+  const starterProposalTemplates = createStandardProposalTemplates(safeStudioId);
+  const starterWorkStageTemplates = createStandardWorkStageTemplates(safeStudioId);
+
   return (
     normalizeAppData({
       ...base,
@@ -62,6 +70,8 @@ export function createCleanStudioStarterData(studioName?: string): AppData {
       brandSettings,
       studioExpenses: [],
       proposals: [],
+      proposalTemplates: starterProposalTemplates,
+      workStageTemplates: starterWorkStageTemplates,
     }) ?? {
       ...base,
       settings: {
@@ -71,6 +81,8 @@ export function createCleanStudioStarterData(studioName?: string): AppData {
       brandSettings,
       studioExpenses: [],
       proposals: [],
+      proposalTemplates: starterProposalTemplates,
+      workStageTemplates: starterWorkStageTemplates,
     }
   );
 }
@@ -201,7 +213,7 @@ export function loadAppData(studioId?: string | null, studioName?: string): AppD
     const raw = localStorage.getItem(storageKey);
     if (!raw) {
       if (isTenantScoped) {
-        return createCleanStudioStarterData(studioName);
+        return createCleanStudioStarterData(studioName, studioId || undefined);
       }
       const demo = createStarterDemo();
       saveAppData(demo, studioId);
@@ -211,7 +223,7 @@ export function loadAppData(studioId?: string | null, studioName?: string): AppD
     const normalized = normalizeAppData(raw);
     if (!normalized) {
       if (isTenantScoped) {
-        return createCleanStudioStarterData(studioName);
+        return createCleanStudioStarterData(studioName, studioId || undefined);
       }
       const demo = createStarterDemo();
       saveAppData(demo, studioId);
@@ -246,7 +258,9 @@ export function loadAppData(studioId?: string | null, studioName?: string): AppD
       proposals: existingProposals,
     };
   } catch {
-    return isTenantScoped ? createCleanStudioStarterData(studioName) : createStarterDemo();
+    return isTenantScoped
+      ? createCleanStudioStarterData(studioName, studioId || undefined)
+      : createStarterDemo();
   }
 }
 

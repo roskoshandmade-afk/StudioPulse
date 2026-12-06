@@ -54,6 +54,7 @@ import {
   buildWorkStagesFromTemplate,
   filterByStudioId,
   hasProposalManualEdits,
+  mergeMissingStandardTemplates,
 } from './utils/studioTemplates';
 import {
   canSeeAnyProjects,
@@ -161,6 +162,10 @@ function saveDirectorReadOnlyMode(studioId: string, enabled: boolean): void {
   } catch {
     // Ignore localStorage restrictions
   }
+}
+
+function getStandardTemplatesSeededKey(studioId: string): string {
+  return `studio_std_templates_seeded_v1_${studioId}`;
 }
 
 function getAllowedTabs(
@@ -280,6 +285,7 @@ export default function App() {
     urlClientState.projectId
   );
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [proposalExternalApplyRev, setProposalExternalApplyRev] = useState(0);
   const [selectedSpecialistKey, setSelectedSpecialistKey] = useState<string | null>(null);
 
   // Offline-First & Multi-Tenant synchronization refs & mutex
@@ -1010,7 +1016,7 @@ export default function App() {
             Array.isArray(currentLocal.team);
           const seedData = hasValidLocal
             ? currentLocal
-            : createCleanStudioStarterData(activeTenant.studioName);
+            : createCleanStudioStarterData(activeTenant.studioName, studioId);
 
           if (!hasValidLocal) {
             latestDataRef.current = seedData;
@@ -1247,6 +1253,62 @@ export default function App() {
       active = false;
     };
   }, [tenant?.studioId, tenant?.isOwner, urlClientState.isLockedClient]);
+
+  // 3b. Non-destructive one-time seeding of industry-average KP & Gantt templates for existing studios
+  useEffect(() => {
+    if (urlClientState.isLockedClient) return;
+    const studioId = tenant?.studioId;
+    if (!studioId || initialCloudReadyStudioId !== studioId) return;
+
+    const seededKey = getStandardTemplatesSeededKey(studioId);
+    try {
+      if (localStorage.getItem(seededKey) === '1') return;
+    } catch {
+      // Proceed safely if localStorage is restricted
+    }
+
+    const current = latestDataRef.current;
+    const existingKp = filterByStudioId(current.proposalTemplates, studioId);
+    const existingWs = filterByStudioId(current.workStageTemplates, studioId);
+
+    if (existingKp.length > 0 || existingWs.length > 0) {
+      try {
+        localStorage.setItem(seededKey, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      return;
+    }
+
+    const merged = mergeMissingStandardTemplates(
+      current.proposalTemplates,
+      current.workStageTemplates,
+      studioId
+    );
+    try {
+      localStorage.setItem(seededKey, '1');
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (merged.addedProposalsCount > 0 || merged.addedStagesCount > 0) {
+      applyLocalChange((prev) => {
+        const res = mergeMissingStandardTemplates(
+          prev.proposalTemplates,
+          prev.workStageTemplates,
+          studioId
+        );
+        if (res.addedProposalsCount === 0 && res.addedStagesCount === 0) {
+          return prev;
+        }
+        return {
+          ...prev,
+          proposalTemplates: res.proposalTemplates,
+          workStageTemplates: res.workStageTemplates,
+        };
+      });
+    }
+  }, [tenant?.studioId, initialCloudReadyStudioId, urlClientState.isLockedClient, applyLocalChange]);
 
   // 4. Browser online / offline / visibilitychange / pagehide + periodic retry (Offline-First queue)
   useEffect(() => {
@@ -2250,6 +2312,7 @@ export default function App() {
       stageWorkingDays: [...source.stageWorkingDays],
       stageDurationUnits: source.stageDurationUnits ? [...source.stageDurationUnits] : undefined,
       stageTitles: source.stageTitles ? [...source.stageTitles] : undefined,
+      stageDetails: source.stageDetails ? [...source.stageDetails] : undefined,
       customStageAmounts: source.customStageAmounts ? [...source.customStageAmounts] : undefined,
       outsideProjectItems: source.outsideProjectItems ? [...source.outsideProjectItems] : undefined,
       whatsMoreItems: source.whatsMoreItems ? [...source.whatsMoreItems] : undefined,
@@ -2420,6 +2483,7 @@ export default function App() {
       stageDurations: [...tpl.stageDurations],
       stageDurationUnits: [...tpl.stageDurationUnits],
       stageTitles: [...tpl.stageTitles],
+      stageDetails: tpl.stageDetails ? [...tpl.stageDetails] : undefined,
       deliverables: [...tpl.deliverables],
       outsideProjectItems: [...tpl.outsideProjectItems],
       whatsMoreItems: [...tpl.whatsMoreItems],
@@ -2491,6 +2555,7 @@ export default function App() {
         ),
       }));
       setSelectedProposalId(updatedProposal.id);
+      setProposalExternalApplyRev((r) => r + 1);
       setSelectedProjectId(null);
       setActiveTab('proposals');
       notify(`Шаблон «${tpl.name}» применён к ${updatedProposal.number}`);
@@ -2729,6 +2794,46 @@ export default function App() {
         notify(`Запись «${note.title}» удалена`);
       },
     });
+  };
+
+  const handleRestoreStandardTemplates = () => {
+    if (
+      !assertCan(
+        activePermissions.canEditProposalsAndDocs ||
+          activePermissions.canEditProjects ||
+          activePermissions.canManageSettingsAndRoles,
+        'Недостаточно прав для добавления базовых шаблонов'
+      )
+    ) {
+      return;
+    }
+    const activeStudioId = tenantRef.current?.studioId || '';
+    if (!activeStudioId) return;
+    const preview = mergeMissingStandardTemplates(
+      latestDataRef.current.proposalTemplates,
+      latestDataRef.current.workStageTemplates,
+      activeStudioId
+    );
+    if (preview.addedProposalsCount === 0 && preview.addedStagesCount === 0) {
+      notify('Все базовые шаблоны КП и этапов уже есть в библиотеке');
+      return;
+    }
+    applyLocalChange((prev) => {
+      const merged = mergeMissingStandardTemplates(
+        prev.proposalTemplates,
+        prev.workStageTemplates,
+        activeStudioId
+      );
+      return {
+        ...prev,
+        proposalTemplates: merged.proposalTemplates,
+        workStageTemplates: merged.workStageTemplates,
+      };
+    });
+    const parts: string[] = [];
+    if (preview.addedProposalsCount > 0) parts.push(`КП (+${preview.addedProposalsCount})`);
+    if (preview.addedStagesCount > 0) parts.push(`этапов (+${preview.addedStagesCount})`);
+    notify(`Добавлены базовые шаблоны: ${parts.join(', ')}`);
   };
 
   // ============================================================================
@@ -3249,6 +3354,7 @@ export default function App() {
               defaultFotLimitPercent={data.settings.defaultFotLimitPercent}
               proposalTemplates={studioProposalTemplates}
               studioNotes={studioNotes}
+              externalApplyRevision={proposalExternalApplyRev}
               canEditProposals={
                 activePermissions.canEditProposalsAndDocs && !activePermissions.readOnlyMode
               }
@@ -3263,6 +3369,7 @@ export default function App() {
                 activePermissions.canViewStudioCashAndAnalytics
               }
               onSaveProposalTemplate={handleSaveProposalTemplate}
+              onRestoreStandardTemplates={handleRestoreStandardTemplates}
               onOpenStudioLibrary={handleOpenStudioLibrary}
               onSelectProposal={(id) => setSelectedProposalId(id)}
               onCreateProposal={handleCreateProposal}
@@ -3295,6 +3402,9 @@ export default function App() {
                   activePermissions.canEditProjects ||
                   activePermissions.canManageSettingsAndRoles)
               }
+              canManageRoles={
+                activePermissions.canManageSettingsAndRoles && !activePermissions.readOnlyMode
+              }
               onSaveProposalTemplate={handleSaveProposalTemplate}
               onDuplicateProposalTemplate={handleDuplicateProposalTemplate}
               onDeleteProposalTemplate={requestDeleteProposalTemplate}
@@ -3305,6 +3415,11 @@ export default function App() {
               onApplyWorkStageTemplateToProject={handleApplyWorkStageTemplateToProject}
               onSaveStudioNote={handleSaveStudioNote}
               onDeleteStudioNote={requestDeleteStudioNote}
+              onRestoreStandardTemplates={handleRestoreStandardTemplates}
+              onAddRole={handleAddRole}
+              onUpdateRole={handleUpdateRole}
+              onResetRoleToPreset={handleResetRoleToPreset}
+              onDeleteRole={requestDeleteRole}
               onNotify={notify}
             />
           ) : effectiveTab === 'worklog' ? (

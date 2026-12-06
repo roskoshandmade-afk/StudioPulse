@@ -1,6 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   BookmarkCheck,
   Check,
@@ -12,7 +14,10 @@ import {
   Link2,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
+  ShieldCheck,
+  Sparkles,
   StickyNote,
   Tag,
   Trash2,
@@ -26,6 +31,7 @@ import {
   ProposalMeasurementMode,
   ProposalPaymentTemplate,
   ProposalTariffKey,
+  RolePermissions,
   StudioNoteCategory,
   StudioNoteEntry,
   StudioProposalTemplate,
@@ -37,25 +43,43 @@ import {
 } from '../types';
 import { formatCurrency, formatDate, getTodayIso } from '../utils/calculations';
 import {
+  DEFAULT_AVERAGE_DURATION_LABEL,
+  DEFAULT_FULL_DURATION_2STAGE,
+  DEFAULT_FULL_DURATION_3STAGE,
+  DEFAULT_SELECTION_FORMAT_2STAGE,
   getDefaultDeliverablesForTemplate,
   getDefaultStageDays,
+  getDefaultStageDetails,
   getDefaultStageShares,
   getDefaultStageTitles,
   getDefaultStageUnits,
+  getDefaultWorkStartLabel,
   PROPOSAL_DURATION_UNIT_OPTIONS,
   PROPOSAL_TARIFF_LIST,
   recalculateStagePercentages,
 } from '../utils/proposals';
 import {
+  countEnabledPermissions,
+  DEFAULT_DESIGNER_PERMISSIONS,
+  ROLE_PERMISSION_GROUPS,
+  ROLE_PERMISSION_META,
+  TOTAL_CAPABILITY_PERMISSIONS,
+} from '../utils/rolesAndBrand';
+import {
   AREA_UNIT_OPTIONS,
+  computeProposalTemplateDurationLabel,
   createBlankNoteEntry,
   createBlankProposalTemplate,
+  createStandardWorkStageTemplates,
   CURRENCY_OPTIONS,
+  STANDARD_KP_TEMPLATE_2STAGE_ID,
+  STANDARD_KP_TEMPLATE_3STAGE_ID,
+  STANDARD_WS_TEMPLATE_BASE_ID,
   STUDIO_NOTE_CATEGORIES,
 } from '../utils/studioTemplates';
 import { copyToClipboard } from '../utils/storage';
 
-export type StudioLibrarySubTab = 'proposals' | 'stages' | 'notes';
+export type StudioLibrarySubTab = 'proposals' | 'stages' | 'roles' | 'notes';
 
 interface StudioLibraryViewProps {
   studioId: string;
@@ -68,6 +92,7 @@ interface StudioLibraryViewProps {
   team: TeamMember[];
   roles: StudioRole[];
   canEdit?: boolean;
+  canManageRoles?: boolean;
   onSaveProposalTemplate: (tpl: StudioProposalTemplate, isNew: boolean) => void;
   onDuplicateProposalTemplate: (tpl: StudioProposalTemplate) => void;
   onDeleteProposalTemplate: (tpl: StudioProposalTemplate) => void;
@@ -76,6 +101,11 @@ interface StudioLibraryViewProps {
   onDuplicateWorkStageTemplate: (tpl: StudioWorkStageTemplate) => void;
   onDeleteWorkStageTemplate: (tpl: StudioWorkStageTemplate) => void;
   onApplyWorkStageTemplateToProject: (tpl: StudioWorkStageTemplate, projectId: string) => void;
+  onRestoreStandardTemplates?: () => void;
+  onAddRole?: (role: StudioRole) => void;
+  onUpdateRole?: (role: StudioRole) => void;
+  onResetRoleToPreset?: (role: StudioRole) => void;
+  onDeleteRole?: (role: StudioRole) => void;
   onSaveStudioNote: (note: StudioNoteEntry, isNew: boolean) => void;
   onDeleteStudioNote: (note: StudioNoteEntry) => void;
   onNotify: (text: string, type?: 'default' | 'error') => void;
@@ -88,6 +118,79 @@ function normalizeSafeUrl(url: string): string {
   return `https://${trimmed}`;
 }
 
+/**
+ * Mobile-safe integer input that buffers text while focused so virtual keyboards
+ * and background state syncs never reset or snap an emptied field to 0 mid-edit.
+ */
+interface MobileSafeNumberInputProps {
+  value: number;
+  onValueChange: (next: number) => void;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  ariaLabel?: string;
+  className?: string;
+}
+
+const MobileSafeNumberInput: React.FC<MobileSafeNumberInputProps> = ({
+  value,
+  onValueChange,
+  min = 0,
+  max,
+  placeholder,
+  ariaLabel,
+  className,
+}) => {
+  const [text, setText] = useState<string>(() => (Number.isFinite(value) ? String(value) : ''));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setText(Number.isFinite(value) ? String(value) : '');
+    }
+  }, [value]);
+
+  const clamp = (n: number) => {
+    let out = Math.round(n);
+    if (typeof min === 'number') out = Math.max(min, out);
+    if (typeof max === 'number') out = Math.min(max, out);
+    return out;
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      value={text}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const cleaned = e.target.value.replace(/[^0-9]/g, '');
+        setText(cleaned);
+        if (cleaned === '') {
+          onValueChange(min > 0 ? min : 0);
+          return;
+        }
+        const parsed = Number(cleaned);
+        if (Number.isFinite(parsed)) {
+          onValueChange(clamp(parsed));
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const parsed = Number(text);
+        const finalVal = !text.trim() || !Number.isFinite(parsed) ? min : clamp(parsed);
+        onValueChange(finalVal);
+        setText(String(finalVal));
+      }}
+      className={className}
+    />
+  );
+};
+
 export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   studioId,
   initialSubTab = 'proposals',
@@ -99,6 +202,7 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   team,
   roles,
   canEdit = true,
+  canManageRoles = false,
   onSaveProposalTemplate,
   onDuplicateProposalTemplate,
   onDeleteProposalTemplate,
@@ -107,11 +211,20 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   onDuplicateWorkStageTemplate,
   onDeleteWorkStageTemplate,
   onApplyWorkStageTemplateToProject,
+  onRestoreStandardTemplates,
+  onAddRole,
+  onUpdateRole,
+  onResetRoleToPreset,
+  onDeleteRole,
   onSaveStudioNote,
   onDeleteStudioNote,
   onNotify,
 }) => {
   const [subTab, setSubTab] = useState<StudioLibrarySubTab>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   // =========================================================================
   // 1. PROPOSAL TEMPLATE EDITOR STATE
@@ -130,24 +243,16 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   // =========================================================================
   const [wsEditorOpen, setWsEditorOpen] = useState(false);
   const [wsIsNew, setWsIsNew] = useState(true);
-  const [wsDraft, setWsDraft] = useState<StudioWorkStageTemplate>(() => ({
-    id: createId('wstpl'),
-    studioId,
-    name: '',
-    description: '',
-    stages: [
-      {
-        id: createId('wst_item'),
-        title: 'Обмеры и техническое задание',
-        durationValue: 5,
-        durationUnit: 'days',
-        defaultRole: 'Дизайнер',
-        paymentStageIndex: 0,
-      },
-    ],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  }));
+  const [wsDraft, setWsDraft] = useState<StudioWorkStageTemplate>(() => {
+    const base = createStandardWorkStageTemplates(studioId)[0];
+    return {
+      ...base,
+      id: createId('wstpl'),
+      name: '',
+      description: '',
+      stages: base.stages.map((st) => ({ ...st, id: createId('wst_item') })),
+    };
+  });
   const [wsError, setWsError] = useState<string | null>(null);
   const [wsApplyTargetProjectId, setWsApplyTargetProjectId] = useState<string>(
     projects[0]?.id || ''
@@ -155,7 +260,23 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   const wsSaveLockRef = useRef(false);
 
   // =========================================================================
-  // 3. STUDIO NOTES & SNIPPETS STATE
+  // 3. ROLE TEMPLATES EDITOR STATE
+  // =========================================================================
+  const [roleEditorOpen, setRoleEditorOpen] = useState(false);
+  const [roleIsNew, setRoleIsNew] = useState(true);
+  const [roleDraft, setRoleDraft] = useState<StudioRole>(() => ({
+    id: createId('role'),
+    studioId,
+    name: '',
+    description: '',
+    isSystem: false,
+    permissions: { ...DEFAULT_DESIGNER_PERMISSIONS },
+  }));
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const roleSaveLockRef = useRef(false);
+
+  // =========================================================================
+  // 4. STUDIO NOTES & SNIPPETS STATE
   // =========================================================================
   const [noteEditorOpen, setNoteEditorOpen] = useState(false);
   const [noteIsNew, setNoteIsNew] = useState(true);
@@ -167,14 +288,38 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   const [noteCategoryFilter, setNoteCategoryFilter] = useState<'Все' | StudioNoteCategory>('Все');
   const [noteScopeFilter, setNoteScopeFilter] = useState<'all' | 'studio' | 'projects'>('all');
   const noteSaveLockRef = useRef(false);
+  const duplicateLockRef = useRef(false);
+
+  const runDuplicateLocked = (fn: () => void) => {
+    if (duplicateLockRef.current) return;
+    duplicateLockRef.current = true;
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => {
+        duplicateLockRef.current = false;
+      }, 450);
+    }
+  };
+
+  // Detect if any standard starter templates are missing so user can restore them in 1 click
+  const hasMissingStandardTemplates = useMemo(() => {
+    const kpIds = new Set(proposalTemplates.map((t) => t.id));
+    const wsIds = new Set(workStageTemplates.map((t) => t.id));
+    return (
+      !kpIds.has(STANDARD_KP_TEMPLATE_3STAGE_ID) ||
+      !kpIds.has(STANDARD_KP_TEMPLATE_2STAGE_ID) ||
+      !wsIds.has(STANDARD_WS_TEMPLATE_BASE_ID)
+    );
+  }, [proposalTemplates, workStageTemplates]);
 
   // Available role titles for work stage defaults
   const availableRoleOptions = useMemo(() => {
     const set = new Set<string>([
+      'Замерщик',
       'Дизайнер',
       'Визуализатор',
       'Чертёжник',
-      'Замерщик',
       'Комплектатор',
       'Руководитель проекта',
     ]);
@@ -188,6 +333,31 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   }, [team, roles]);
 
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+
+  const kpNormalizedShares = useMemo(() => {
+    const stageCount = kpDraft.paymentTemplate === '2-stage-50-50' ? 2 : 3;
+    const defaultShares = getDefaultStageShares(kpDraft.paymentTemplate);
+    return recalculateStagePercentages(
+      Array.from({ length: stageCount }).map((_, i) => kpDraft.stageShares[i] ?? defaultShares[i]),
+      defaultShares
+    );
+  }, [kpDraft.paymentTemplate, kpDraft.stageShares]);
+
+  const kpPreviewDuration = useMemo(
+    () => computeProposalTemplateDurationLabel(kpDraft),
+    [kpDraft]
+  );
+
+  const wsDraftTotalDays = useMemo(
+    () =>
+      wsDraft.stages.reduce(
+        (acc, st) => acc + (st.durationUnit === 'weeks' ? st.durationValue * 7 : st.durationValue),
+        0
+      ),
+    [wsDraft.stages]
+  );
+
+  const editableRoles = useMemo(() => roles.filter((r) => !r.isClientView), [roles]);
 
   // -------------------------------------------------------------------------
   // PROPOSAL TEMPLATE HANDLERS
@@ -204,6 +374,9 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
       ...tpl,
       stageShares: [...tpl.stageShares],
       stageTitles: [...tpl.stageTitles],
+      stageDetails: tpl.stageDetails
+        ? [...tpl.stageDetails]
+        : getDefaultStageDetails(tpl.paymentTemplate),
       stageDurations: [...tpl.stageDurations],
       stageDurationUnits: [...tpl.stageDurationUnits],
       deliverables: [...tpl.deliverables],
@@ -222,8 +395,15 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
       paymentTemplate: scheme,
       stageShares: getDefaultStageShares(scheme),
       stageTitles: getDefaultStageTitles(scheme),
+      stageDetails: getDefaultStageDetails(scheme),
       stageDurations: getDefaultStageDays(prev.tariffKey, scheme),
       stageDurationUnits: getDefaultStageUnits(scheme),
+      workStartLabel: getDefaultWorkStartLabel(scheme),
+      averageDurationLabel: prev.averageDurationLabel ?? DEFAULT_AVERAGE_DURATION_LABEL,
+      fullDurationLabel:
+        scheme === '2-stage-50-50' ? DEFAULT_FULL_DURATION_2STAGE : DEFAULT_FULL_DURATION_3STAGE,
+      selectionFormatNote:
+        scheme === '2-stage-50-50' ? DEFAULT_SELECTION_FORMAT_2STAGE : '',
       deliverables:
         prev.deliverables.length > 0
           ? prev.deliverables
@@ -261,15 +441,23 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
           (kpDraft.stageTitles[i] || '').trim() ||
           getDefaultStageTitles(kpDraft.paymentTemplate)[i]
       ),
+      stageDetails: Array.from({ length: stageCount }).map((_, i) =>
+        (kpDraft.stageDetails?.[i] || '').trim()
+      ),
       stageDurations: Array.from({ length: stageCount }).map((_, i) =>
         Math.max(1, Math.round(Number(kpDraft.stageDurations[i]) || 10))
       ),
       stageDurationUnits: Array.from({ length: stageCount }).map(
-        (_, i) => kpDraft.stageDurationUnits[i] || 'working_days'
+        (_, i) => kpDraft.stageDurationUnits[i] || 'days'
       ),
+      workStartLabel: (kpDraft.workStartLabel || '').trim() || undefined,
+      averageDurationLabel: (kpDraft.averageDurationLabel || '').trim() || undefined,
+      fullDurationLabel: (kpDraft.fullDurationLabel || '').trim() || undefined,
+      selectionFormatNote: (kpDraft.selectionFormatNote || '').trim() || undefined,
       deliverables: kpDraft.deliverables.map((s) => s.trim()).filter(Boolean),
       outsideProjectItems: kpDraft.outsideProjectItems.map((s) => s.trim()).filter(Boolean),
       whatsMoreItems: kpDraft.whatsMoreItems.map((s) => s.trim()).filter(Boolean),
+      bonusText: (kpDraft.bonusText || '').trim(),
       handoverItems: kpDraft.handoverItems.map((s) => s.trim()).filter(Boolean),
       extraNotes: (kpDraft.extraNotes || '').trim(),
       updatedAt: nowIso,
@@ -289,45 +477,16 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
   // -------------------------------------------------------------------------
   const openCreateWsTemplate = () => {
     const nowIso = new Date().toISOString();
+    const standardBase = createStandardWorkStageTemplates(studioId)[0];
     setWsDraft({
       id: createId('wstpl'),
       studioId,
       name: '',
       description: '',
-      stages: [
-        {
-          id: createId('wst_item'),
-          title: 'Обмеры и техническое задание',
-          durationValue: 5,
-          durationUnit: 'days',
-          defaultRole: availableRoleOptions[0] || 'Дизайнер',
-          paymentStageIndex: 0,
-        },
-        {
-          id: createId('wst_item'),
-          title: 'Планировочное решение',
-          durationValue: 1,
-          durationUnit: 'weeks',
-          defaultRole: 'Дизайнер',
-          paymentStageIndex: 0,
-        },
-        {
-          id: createId('wst_item'),
-          title: '3D-визуализация помещений',
-          durationValue: 2,
-          durationUnit: 'weeks',
-          defaultRole: 'Визуализатор',
-          paymentStageIndex: 1,
-        },
-        {
-          id: createId('wst_item'),
-          title: 'Рабочие чертежи и ведомости',
-          durationValue: 2,
-          durationUnit: 'weeks',
-          defaultRole: 'Чертёжник',
-          paymentStageIndex: 2,
-        },
-      ],
+      stages: standardBase.stages.map((st) => ({
+        ...st,
+        id: createId('wst_item'),
+      })),
       createdAt: nowIso,
       updatedAt: nowIso,
     });
@@ -356,8 +515,9 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
           title: '',
           durationValue: 5,
           durationUnit: 'days',
-          defaultRole: availableRoleOptions[0] || 'Дизайнер',
-          paymentStageIndex: 0,
+          defaultRole: availableRoleOptions[1] || 'Дизайнер',
+          paymentStageIndex: Math.min(2, Math.floor(prev.stages.length / 2)),
+          note: '',
         },
       ],
     }));
@@ -371,6 +531,17 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
       ...prev,
       stages: prev.stages.map((st, i) => (i === idx ? { ...st, ...patch } : st)),
     }));
+  };
+
+  const moveWsDraftStage = (idx: number, direction: -1 | 1) => {
+    setWsDraft((prev) => {
+      const target = idx + direction;
+      if (target < 0 || target >= prev.stages.length) return prev;
+      const next = [...prev.stages];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return { ...prev, stages: next };
+    });
   };
 
   const removeWsDraftStage = (idx: number) => {
@@ -394,6 +565,7 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
         title: st.title.trim(),
         durationValue: Math.max(1, Math.round(Number(st.durationValue) || 1)),
         defaultRole: st.defaultRole.trim() || 'Дизайнер',
+        note: (st.note || '').trim() || undefined,
       }))
       .filter((st) => st.title.length > 0);
 
@@ -420,6 +592,107 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
     setWsError(null);
     window.setTimeout(() => {
       wsSaveLockRef.current = false;
+    }, 500);
+  };
+
+  // -------------------------------------------------------------------------
+  // STUDIO ROLE TEMPLATES HANDLERS
+  // -------------------------------------------------------------------------
+  const openCreateRole = () => {
+    setRoleDraft({
+      id: createId('role'),
+      studioId,
+      name: '',
+      description: '',
+      isSystem: false,
+      permissions: { ...DEFAULT_DESIGNER_PERMISSIONS },
+    });
+    setRoleIsNew(true);
+    setRoleError(null);
+    setRoleEditorOpen(true);
+  };
+
+  const openEditRole = (targetRole: StudioRole) => {
+    setRoleDraft({
+      ...targetRole,
+      permissions: { ...targetRole.permissions },
+    });
+    setRoleIsNew(false);
+    setRoleError(null);
+    setRoleEditorOpen(true);
+  };
+
+  const handleDuplicateRole = (sourceRole: StudioRole) => {
+    if (!canManageRoles || !onAddRole) return;
+    runDuplicateLocked(() => {
+      const copy: StudioRole = {
+        ...sourceRole,
+        id: createId('role'),
+        studioId,
+        name: `${sourceRole.name} (копия)`,
+        isSystem: false,
+        isProtectedOwner: false,
+        isClientView: false,
+        permissions: { ...sourceRole.permissions },
+      };
+      onAddRole(copy);
+    });
+  };
+
+  const toggleRolePermission = (key: Exclude<keyof RolePermissions, 'canUseProposalBuilder'>) => {
+    if (roleDraft.id === 'director') return;
+    setRoleDraft((prev) => {
+      const nextVal = !prev.permissions[key];
+      const nextPerms: RolePermissions = {
+        ...prev.permissions,
+        [key]: nextVal,
+      };
+      // Keep mutually consistent project view flags
+      if (key === 'canViewProjects' && nextVal) {
+        nextPerms.canViewAssignedProjectsOnly = false;
+      } else if (key === 'canViewAssignedProjectsOnly' && nextVal) {
+        nextPerms.canViewProjects = false;
+      }
+      if (key === 'canEditProposalsAndDocs' && nextVal) {
+        nextPerms.canViewProposals = true;
+      }
+      nextPerms.canUseProposalBuilder = Boolean(
+        nextPerms.canViewProposals || nextPerms.canEditProposalsAndDocs
+      );
+      return { ...prev, permissions: nextPerms };
+    });
+  };
+
+  const handleSubmitRole = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (roleSaveLockRef.current || !canManageRoles) return;
+    const cleanName = roleDraft.name.trim();
+    if (!cleanName) {
+      setRoleError('Укажите название роли');
+      return;
+    }
+    roleSaveLockRef.current = true;
+    const payload: StudioRole = {
+      ...roleDraft,
+      studioId,
+      name: cleanName,
+      description: (roleDraft.description || '').trim(),
+      permissions: {
+        ...roleDraft.permissions,
+        canUseProposalBuilder: Boolean(
+          roleDraft.permissions.canViewProposals || roleDraft.permissions.canEditProposalsAndDocs
+        ),
+      },
+    };
+    if (roleIsNew) {
+      onAddRole?.(payload);
+    } else {
+      onUpdateRole?.(payload);
+    }
+    setRoleEditorOpen(false);
+    setRoleError(null);
+    window.setTimeout(() => {
+      roleSaveLockRef.current = false;
     }, 500);
   };
 
@@ -507,48 +780,70 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
       <div className="flex flex-col justify-between gap-3 md:flex-row md:items-end">
         <div className="min-w-0">
           <div className="text-xs font-medium text-[#547585]">
-            Изолированная база вашей студии · Шаблонов КП: {proposalTemplates.length} · Шаблонов
-            этапов: {workStageTemplates.length} · Записей: {studioNotes.length}
+            Изолированная база вашей студии · Шаблонов КП: {proposalTemplates.length} · Этапов:{' '}
+            {workStageTemplates.length} · Ролей: {editableRoles.length} · Записей:{' '}
+            {studioNotes.length}
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#0F2936] sm:text-3xl">
             Шаблоны и записи студии
           </h1>
         </div>
 
-        {canEdit && (
-          <div className="flex flex-wrap items-center gap-2">
-            {subTab === 'proposals' && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canEdit &&
+            onRestoreStandardTemplates &&
+            hasMissingStandardTemplates &&
+            (subTab === 'proposals' || subTab === 'stages') && (
               <button
                 type="button"
-                onClick={openCreateKpTemplate}
-                className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
+                onClick={() => runDuplicateLocked(onRestoreStandardTemplates)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#0D9488]/30 bg-[#F0FDFA] px-3.5 text-xs font-semibold text-[#0F766E] transition-colors hover:bg-[#0D9488] hover:text-white whitespace-nowrap"
               >
-                <Plus className="h-3.5 w-3.5" />
-                Новый шаблон КП
+                <Sparkles className="h-3.5 w-3.5" />
+                Базовые шаблоны
               </button>
             )}
-            {subTab === 'stages' && (
-              <button
-                type="button"
-                onClick={openCreateWsTemplate}
-                className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Новый шаблон этапов
-              </button>
-            )}
-            {subTab === 'notes' && (
-              <button
-                type="button"
-                onClick={openCreateNote}
-                className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Новая запись / заготовка
-              </button>
-            )}
-          </div>
-        )}
+          {canEdit && subTab === 'proposals' && (
+            <button
+              type="button"
+              onClick={openCreateKpTemplate}
+              className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Новый шаблон КП
+            </button>
+          )}
+          {canEdit && subTab === 'stages' && (
+            <button
+              type="button"
+              onClick={openCreateWsTemplate}
+              className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Новый шаблон этапов
+            </button>
+          )}
+          {canManageRoles && subTab === 'roles' && (
+            <button
+              type="button"
+              onClick={openCreateRole}
+              className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Новая роль
+            </button>
+          )}
+          {canEdit && subTab === 'notes' && (
+            <button
+              type="button"
+              onClick={openCreateNote}
+              className="btn-pulse inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Новая запись / заготовка
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Sub-navigation Tabs */}
@@ -577,6 +872,19 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
         >
           <Layers className="h-3.5 w-3.5 shrink-0" />
           <span>Шаблоны этапов ({workStageTemplates.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('roles')}
+          className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs transition-all sm:flex-initial ${
+            subTab === 'roles'
+              ? 'btn-pulse font-semibold'
+              : 'font-medium text-[#4C6D7C] hover:bg-[#F2FAFC] hover:text-[#0F2936]'
+          }`}
+        >
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+          <span>Роли ({editableRoles.length})</span>
         </button>
 
         <button
@@ -682,17 +990,11 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">Ставка</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={100}
+                  <MobileSafeNumberInput
                     value={kpDraft.ratePerSqm}
-                    onChange={(e) =>
-                      setKpDraft((p) => ({
-                        ...p,
-                        ratePerSqm: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                      }))
-                    }
+                    min={0}
+                    onValueChange={(v) => setKpDraft((p) => ({ ...p, ratePerSqm: v }))}
+                    ariaLabel="Ставка за единицу"
                     className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-2.5 font-mono text-xs font-semibold text-[#0F2936]"
                   />
                 </div>
@@ -792,17 +1094,13 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                     <label className="mb-1 block text-[11px] font-medium text-[#4C6D7C]">
                       Сумма замеров ({kpDraft.currency})
                     </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1000}
+                    <MobileSafeNumberInput
                       value={kpDraft.measurementAdvanceAmount}
-                      onChange={(e) =>
-                        setKpDraft((p) => ({
-                          ...p,
-                          measurementAdvanceAmount: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                        }))
+                      min={0}
+                      onValueChange={(v) =>
+                        setKpDraft((p) => ({ ...p, measurementAdvanceAmount: v }))
                       }
+                      ariaLabel="Сумма замеров"
                       className="h-8 w-full rounded-lg border border-[#0EA5E9]/22 bg-white px-2.5 font-mono text-xs"
                     />
                   </div>
@@ -810,16 +1108,13 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                     <label className="mb-1 block text-[11px] font-medium text-[#4C6D7C]">
                       Срок замеров
                     </label>
-                    <input
-                      type="number"
-                      min={1}
+                    <MobileSafeNumberInput
                       value={kpDraft.measurementDurationValue}
-                      onChange={(e) =>
-                        setKpDraft((p) => ({
-                          ...p,
-                          measurementDurationValue: Math.max(1, Math.round(Number(e.target.value) || 1)),
-                        }))
+                      min={1}
+                      onValueChange={(v) =>
+                        setKpDraft((p) => ({ ...p, measurementDurationValue: v }))
                       }
+                      ariaLabel="Срок замеров"
                       className="h-8 w-full rounded-lg border border-[#0EA5E9]/22 bg-white px-2.5 font-mono text-xs"
                     />
                   </div>
@@ -847,89 +1142,174 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                 </div>
               )}
 
-              {/* Editable Stage Breakdown */}
+              {/* Timeline, Work Start & Material Selection Format */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Старт работы (необязательно)
+                  </label>
+                  <input
+                    type="text"
+                    value={kpDraft.workStartLabel || ''}
+                    onChange={(e) =>
+                      setKpDraft((p) => ({ ...p, workStartLabel: e.target.value }))
+                    }
+                    placeholder="Например: по согласованию после замеров и аванса"
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Формат подбора материалов (необязательно)
+                  </label>
+                  <input
+                    type="text"
+                    value={kpDraft.selectionFormatNote || ''}
+                    onChange={(e) =>
+                      setKpDraft((p) => ({ ...p, selectionFormatNote: e.target.value }))
+                    }
+                    placeholder="Например: подбор в салонах или удалённо"
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Средний срок (необязательно)
+                  </label>
+                  <input
+                    type="text"
+                    value={kpDraft.averageDurationLabel || ''}
+                    onChange={(e) =>
+                      setKpDraft((p) => ({ ...p, averageDurationLabel: e.target.value }))
+                    }
+                    placeholder="Например: 1 месяц"
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Полный срок проекта (пусто = авторасчёт по этапам)
+                  </label>
+                  <input
+                    type="text"
+                    value={kpDraft.fullDurationLabel || ''}
+                    onChange={(e) =>
+                      setKpDraft((p) => ({ ...p, fullDurationLabel: e.target.value }))
+                    }
+                    placeholder="Например: от 30 до 50 дней"
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
+                  />
+                </div>
+              </div>
+
+              {/* Editable Stage Breakdown with Live 100% & Total Duration Preview */}
               <div className="space-y-2 rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
-                <div className="text-xs font-semibold text-[#0F2936]">
-                  Этапы, проценты и сроки (сумма процентов автоматически нормализуется к 100%)
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#0F2936]">
+                    Этапы, состав работ, проценты и сроки
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="rounded-full bg-[#F0FDFA] px-2.5 py-0.5 font-mono font-semibold text-[#0F766E]">
+                      Итого: {kpNormalizedShares.map((s) => `${s}%`).join(' / ')} = 100%
+                    </span>
+                    <span className="rounded-full border border-[#0EA5E9]/20 bg-white px-2.5 py-0.5 font-mono font-semibold text-[#0369A1]">
+                      Срок: {kpPreviewDuration}
+                    </span>
+                  </div>
                 </div>
                 {kpDraft.stageTitles.map((stTitle, idx) => (
                   <div
                     key={idx}
-                    className="grid grid-cols-1 gap-2 rounded-xl border border-[#0EA5E9]/14 bg-white p-2.5 sm:grid-cols-12"
+                    className="space-y-2 rounded-xl border border-[#0EA5E9]/14 bg-white p-2.5"
                   >
-                    <div className="sm:col-span-6">
-                      <input
-                        type="text"
-                        value={stTitle}
-                        onChange={(e) =>
-                          setKpDraft((p) => ({
-                            ...p,
-                            stageTitles: p.stageTitles.map((t, i) =>
-                              i === idx ? e.target.value : t
-                            ),
-                          }))
-                        }
-                        placeholder={`Описание этапа ${idx + 1}`}
-                        className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 px-2.5 text-xs text-[#0F2936]"
-                      />
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                      <div className="sm:col-span-6">
+                        <input
+                          type="text"
+                          value={stTitle}
+                          onChange={(e) =>
+                            setKpDraft((p) => ({
+                              ...p,
+                              stageTitles: p.stageTitles.map((t, i) =>
+                                i === idx ? e.target.value : t
+                              ),
+                            }))
+                          }
+                          placeholder={`Название этапа ${idx + 1}`}
+                          className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 px-2.5 text-xs font-medium text-[#0F2936]"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1 sm:col-span-2">
+                        <MobileSafeNumberInput
+                          value={kpDraft.stageShares[idx] ?? 0}
+                          min={0}
+                          max={100}
+                          onValueChange={(v) =>
+                            setKpDraft((p) => ({
+                              ...p,
+                              stageShares: p.stageShares.map((curr, i) => (i === idx ? v : curr)),
+                            }))
+                          }
+                          ariaLabel={`Процент этапа ${idx + 1}`}
+                          className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 px-2 text-right font-mono text-xs font-semibold"
+                        />
+                        <span className="text-xs text-[#547585]">%</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 sm:col-span-4">
+                        <MobileSafeNumberInput
+                          value={kpDraft.stageDurations[idx] ?? 10}
+                          min={1}
+                          onValueChange={(v) =>
+                            setKpDraft((p) => ({
+                              ...p,
+                              stageDurations: p.stageDurations.map((curr, i) =>
+                                i === idx ? v : curr
+                              ),
+                            }))
+                          }
+                          ariaLabel={`Срок этапа ${idx + 1}`}
+                          className="h-8 w-16 rounded-lg border border-[#0EA5E9]/18 px-2 text-center font-mono text-xs font-semibold"
+                        />
+                        <select
+                          value={kpDraft.stageDurationUnits[idx] || 'days'}
+                          onChange={(e) =>
+                            setKpDraft((p) => ({
+                              ...p,
+                              stageDurationUnits: p.stageDurationUnits.map((u, i) =>
+                                i === idx ? (e.target.value as ProposalDurationUnit) : u
+                              ),
+                            }))
+                          }
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/18 bg-white px-2 text-xs"
+                        >
+                          {PROPOSAL_DURATION_UNIT_OPTIONS.map((u) => (
+                            <option key={u.value} value={u.value}>
+                              {u.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 sm:col-span-2">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={kpDraft.stageShares[idx] ?? 0}
-                        onChange={(e) =>
-                          setKpDraft((p) => ({
-                            ...p,
-                            stageShares: p.stageShares.map((v, i) =>
-                              i === idx ? Math.max(0, Math.round(Number(e.target.value) || 0)) : v
-                            ),
-                          }))
-                        }
-                        className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 px-2 text-right font-mono text-xs font-semibold"
-                      />
-                      <span className="text-xs text-[#547585]">%</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 sm:col-span-4">
-                      <input
-                        type="number"
-                        min={1}
-                        value={kpDraft.stageDurations[idx] ?? 10}
-                        onChange={(e) =>
-                          setKpDraft((p) => ({
-                            ...p,
-                            stageDurations: p.stageDurations.map((v, i) =>
-                              i === idx ? Math.max(1, Math.round(Number(e.target.value) || 1)) : v
-                            ),
-                          }))
-                        }
-                        className="h-8 w-16 rounded-lg border border-[#0EA5E9]/18 px-2 text-center font-mono text-xs font-semibold"
-                      />
-                      <select
-                        value={kpDraft.stageDurationUnits[idx] || 'working_days'}
-                        onChange={(e) =>
-                          setKpDraft((p) => ({
-                            ...p,
-                            stageDurationUnits: p.stageDurationUnits.map((u, i) =>
-                              i === idx ? (e.target.value as ProposalDurationUnit) : u
-                            ),
-                          }))
-                        }
-                        className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/18 bg-white px-2 text-xs"
-                      >
-                        {PROPOSAL_DURATION_UNIT_OPTIONS.map((u) => (
-                          <option key={u.value} value={u.value}>
-                            {u.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <textarea
+                      rows={2}
+                      value={kpDraft.stageDetails?.[idx] || ''}
+                      onChange={(e) =>
+                        setKpDraft((p) => {
+                          const base = Array.from({ length: p.stageTitles.length }).map(
+                            (_, i) => p.stageDetails?.[i] || ''
+                          );
+                          base[idx] = e.target.value;
+                          return { ...p, stageDetails: base };
+                        })
+                      }
+                      placeholder={`Состав работ этапа ${idx + 1} (необязательно)`}
+                      className="w-full rounded-lg border border-[#0EA5E9]/15 bg-[#FAFDFF] px-2.5 py-1.5 text-[11px] text-[#335463] focus:border-[#0284C7] focus:outline-none"
+                    />
                   </div>
                 ))}
               </div>
 
-              {/* Deliverables & Final Conditions */}
+              {/* Deliverables, Scheme Sections & Handover */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
@@ -958,6 +1338,55 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                   />
                 </div>
               </div>
+
+              {kpDraft.paymentTemplate === '3-stage-30-50-20' ? (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Вне проекта (оставьте пустым, чтобы скрыть раздел в КП)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={kpDraft.outsideProjectItems.join('\n')}
+                    onChange={(e) =>
+                      setKpDraft((p) => ({
+                        ...p,
+                        outsideProjectItems: e.target.value.split('\n'),
+                      }))
+                    }
+                    className="w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 py-2 text-xs text-[#0F2936]"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                      Что ещё (оставьте пустым, чтобы скрыть раздел)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={kpDraft.whatsMoreItems.join('\n')}
+                      onChange={(e) =>
+                        setKpDraft((p) => ({
+                          ...p,
+                          whatsMoreItems: e.target.value.split('\n'),
+                        }))
+                      }
+                      className="w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 py-2 text-xs text-[#0F2936]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                      БОНУС для клиента (необязательно)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={kpDraft.bonusText}
+                      onChange={(e) => setKpDraft((p) => ({ ...p, bonusText: e.target.value }))}
+                      className="w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 py-2 text-xs text-[#0F2936]"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
@@ -1000,125 +1429,143 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                 Своих шаблонов КП пока нет
               </h3>
               <p className="mt-1 max-w-md text-xs text-[#547585]">
-                Создайте шаблон здесь или нажмите «Сохранить как мой шаблон» прямо в Конструкторе КП,
-                чтобы повторно использовать ставки, этапы и условия вашей студии.
+                Загрузите готовые среднестатистические шаблоны студии (30/50/20 и 50/50) или
+                создайте свой собственный шаблон КП с нуля.
               </p>
               {canEdit && (
-                <button
-                  type="button"
-                  onClick={openCreateKpTemplate}
-                  className="btn-pulse mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Создать первый шаблон КП
-                </button>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  {onRestoreStandardTemplates && (
+                    <button
+                      type="button"
+                      onClick={() => runDuplicateLocked(onRestoreStandardTemplates)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0D9488]/30 bg-[#F0FDFA] px-4 text-xs font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Загрузить базовые шаблоны
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openCreateKpTemplate}
+                    className="btn-pulse inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Создать с нуля
+                  </button>
+                </div>
               )}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {proposalTemplates.map((tpl) => (
-                <article
-                  key={tpl.id}
-                  className="bento-card flex min-w-0 flex-col justify-between gap-3 p-4"
-                >
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="truncate text-sm font-bold text-[#0F2936]">{tpl.name}</h3>
-                        {tpl.description && (
-                          <p className="mt-0.5 text-xs text-[#547585]">{tpl.description}</p>
-                        )}
+              {proposalTemplates.map((tpl) => {
+                const tplDuration = computeProposalTemplateDurationLabel(tpl);
+                return (
+                  <article
+                    key={tpl.id}
+                    className="bento-card flex min-w-0 flex-col justify-between gap-3 p-4"
+                  >
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="truncate text-sm font-bold text-[#0F2936]">{tpl.name}</h3>
+                          {tpl.description && (
+                            <p className="mt-0.5 text-xs text-[#547585]">{tpl.description}</p>
+                          )}
+                        </div>
+                        <span className="shrink-0 rounded-full bg-[#F0FDFA] px-2.5 py-1 font-mono text-xs font-bold text-[#0D9488] whitespace-nowrap">
+                          {tpl.ratePerSqm.toLocaleString('ru-RU')}&nbsp;{tpl.currency}/{tpl.areaUnit}
+                        </span>
                       </div>
-                      <span className="shrink-0 rounded-full bg-[#F0FDFA] px-2.5 py-1 font-mono text-xs font-bold text-[#0D9488] whitespace-nowrap">
-                        {tpl.ratePerSqm.toLocaleString('ru-RU')}&nbsp;{tpl.currency}/{tpl.areaUnit}
-                      </span>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#4C6D7C]">
+                        <span className="rounded-full border border-[#0EA5E9]/18 bg-[#F4FAFC] px-2.5 py-0.5 font-mono font-semibold">
+                          {tpl.stageShares.map((s) => `${s}%`).join(' / ')}
+                        </span>
+                        <span className="rounded-full border border-[#0EA5E9]/18 bg-white px-2.5 py-0.5 font-mono">
+                          {tplDuration}
+                        </span>
+                        <span className="rounded-full border border-[#0EA5E9]/18 bg-white px-2.5 py-0.5">
+                          {tpl.measurementMode === 'deduct'
+                            ? `Замеры: −${formatCurrency(tpl.measurementAdvanceAmount)}`
+                            : tpl.measurementMode === 'paid_green'
+                            ? 'Замеры: оплачены'
+                            : 'Без замеров'}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#4C6D7C]">
-                      <span className="rounded-full border border-[#0EA5E9]/18 bg-[#F4FAFC] px-2.5 py-0.5 font-mono font-semibold">
-                        {tpl.stageShares.map((s) => `${s}%`).join(' / ')}
-                      </span>
-                      <span className="rounded-full border border-[#0EA5E9]/18 bg-white px-2.5 py-0.5">
-                        {tpl.measurementMode === 'deduct'
-                          ? `Аванс замеров: ${formatCurrency(tpl.measurementAdvanceAmount)}`
-                          : tpl.measurementMode === 'paid_green'
-                          ? 'Замеры: оплачены'
-                          : 'Без замеров'}
-                      </span>
-                      <span className="rounded-full border border-[#0EA5E9]/18 bg-white px-2.5 py-0.5">
-                        Пунктов состава: {tpl.deliverables.length}
-                      </span>
+                    <div className="space-y-2 border-t border-[#0EA5E9]/12 pt-3">
+                      {proposals.length > 0 && canEdit && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            value={kpApplyTargetId || proposals[0]?.id || ''}
+                            onChange={(e) => setKpApplyTargetId(e.target.value)}
+                            aria-label="Выбрать КП для применения шаблона"
+                            className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/22 bg-white px-2 text-xs text-[#0F2936]"
+                          >
+                            {proposals.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.number} ·{' '}
+                                {p.objectName.trim() || p.clientName.trim() || 'Черновик'}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onApplyProposalTemplateToProposal(
+                                tpl,
+                                kpApplyTargetId || proposals[0]?.id || ''
+                              )
+                            }
+                            className="btn-pulse h-8 shrink-0 rounded-full px-3 text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            Применить к КП
+                          </button>
+                        </div>
+                      )}
+
+                      {canEdit && (
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditKpTemplate(tpl)}
+                            className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Изменить
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              runDuplicateLocked(() => onDuplicateProposalTemplate(tpl))
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
+                          >
+                            <Copy className="h-3 w-3" />
+                            Копия
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteProposalTemplate(tpl)}
+                            className="inline-flex h-8 items-center gap-1 rounded-full border border-rose-200 bg-white px-3 text-[11px] font-medium text-[#E11D48] hover:bg-[#FFF1F2]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Удалить
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  </div>
-
-                  <div className="space-y-2 border-t border-[#0EA5E9]/12 pt-3">
-                    {proposals.length > 0 && canEdit && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <select
-                          value={kpApplyTargetId || proposals[0]?.id || ''}
-                          onChange={(e) => setKpApplyTargetId(e.target.value)}
-                          aria-label="Выбрать КП для применения шаблона"
-                          className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/22 bg-white px-2 text-xs text-[#0F2936]"
-                        >
-                          {proposals.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.number} · {p.objectName.trim() || p.clientName.trim() || 'Черновик'}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onApplyProposalTemplateToProposal(
-                              tpl,
-                              kpApplyTargetId || proposals[0]?.id || ''
-                            )
-                          }
-                          className="btn-pulse h-8 shrink-0 rounded-full px-3 text-[11px] font-semibold whitespace-nowrap"
-                        >
-                          Применить к КП
-                        </button>
-                      </div>
-                    )}
-
-                    {canEdit && (
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditKpTemplate(tpl)}
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          Изменить
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDuplicateProposalTemplate(tpl)}
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
-                        >
-                          <Copy className="h-3 w-3" />
-                          Копия
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteProposalTemplate(tpl)}
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-rose-200 bg-white px-3 text-[11px] font-medium text-[#E11D48] hover:bg-[#FFF1F2]"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          Удалить
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 2: STUDIO WORK STAGE TEMPLATES                                    */}
+      {/* TAB 2: STUDIO WORK STAGE TEMPLATES (GANTT)                            */}
       {/* ===================================================================== */}
       {subTab === 'stages' && (
         <div className="space-y-4">
@@ -1179,10 +1626,15 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
               </div>
 
               <div className="space-y-2 rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#0F2936]">
-                    Список этапов и ответственных ({wsDraft.stages.length})
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[#0F2936]">
+                      Список этапов Ганта ({wsDraft.stages.length})
+                    </span>
+                    <span className="rounded-full bg-white px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#0F766E]">
+                      Общий срок: ~{wsDraftTotalDays}&nbsp;дн.
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={addWsDraftStage}
@@ -1196,63 +1648,88 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                 {wsDraft.stages.map((st, idx) => (
                   <div
                     key={st.id}
-                    className="grid grid-cols-1 gap-2 rounded-xl border border-[#0EA5E9]/14 bg-white p-2.5 sm:grid-cols-12"
+                    className="space-y-2 rounded-xl border border-[#0EA5E9]/14 bg-white p-2.5"
                   >
-                    <div className="sm:col-span-5">
-                      <input
-                        type="text"
-                        value={st.title}
-                        onChange={(e) => updateWsDraftStage(idx, { title: e.target.value })}
-                        placeholder={`Название этапа ${idx + 1}`}
-                        className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 px-2.5 text-xs text-[#0F2936]"
-                      />
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                      <div className="sm:col-span-5">
+                        <input
+                          type="text"
+                          value={st.title}
+                          onChange={(e) => updateWsDraftStage(idx, { title: e.target.value })}
+                          placeholder={`Название этапа ${idx + 1}`}
+                          className="h-8 w-full rounded-lg border border-[#0EA5E9]/18 px-2.5 text-xs text-[#0F2936]"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5 sm:col-span-3">
+                        <MobileSafeNumberInput
+                          value={st.durationValue}
+                          min={1}
+                          onValueChange={(v) => updateWsDraftStage(idx, { durationValue: v })}
+                          ariaLabel={`Длительность этапа ${idx + 1}`}
+                          className="h-8 w-16 rounded-lg border border-[#0EA5E9]/18 px-2 text-center font-mono text-xs font-semibold"
+                        />
+                        <select
+                          value={st.durationUnit}
+                          onChange={(e) =>
+                            updateWsDraftStage(idx, {
+                              durationUnit: e.target.value as WorkStageDurationUnit,
+                            })
+                          }
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/18 bg-white px-2 text-xs"
+                        >
+                          <option value="days">дн.</option>
+                          <option value="weeks">нед.</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-1 sm:col-span-4">
+                        <select
+                          value={st.defaultRole}
+                          onChange={(e) =>
+                            updateWsDraftStage(idx, { defaultRole: e.target.value })
+                          }
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/18 bg-white px-2 text-xs text-[#0F2936]"
+                        >
+                          {availableRoleOptions.map((roleOpt) => (
+                            <option key={roleOpt} value={roleOpt}>
+                              {roleOpt}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveWsDraftStage(idx, -1)}
+                          className="flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#0F2936] disabled:opacity-30"
+                          aria-label="Переместить выше"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === wsDraft.stages.length - 1}
+                          onClick={() => moveWsDraftStage(idx, 1)}
+                          className="flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#0F2936] disabled:opacity-30"
+                          aria-label="Переместить ниже"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeWsDraftStage(idx)}
+                          className="flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
+                          aria-label="Удалить этап"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 sm:col-span-3">
-                      <input
-                        type="number"
-                        min={1}
-                        value={st.durationValue}
-                        onChange={(e) =>
-                          updateWsDraftStage(idx, {
-                            durationValue: Math.max(1, Math.round(Number(e.target.value) || 1)),
-                          })
-                        }
-                        className="h-8 w-16 rounded-lg border border-[#0EA5E9]/18 px-2 text-center font-mono text-xs font-semibold"
-                      />
-                      <select
-                        value={st.durationUnit}
-                        onChange={(e) =>
-                          updateWsDraftStage(idx, {
-                            durationUnit: e.target.value as WorkStageDurationUnit,
-                          })
-                        }
-                        className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/18 bg-white px-2 text-xs"
-                      >
-                        <option value="days">дн.</option>
-                        <option value="weeks">нед.</option>
-                      </select>
-                    </div>
-                    <div className="flex items-center gap-1.5 sm:col-span-4">
-                      <select
-                        value={st.defaultRole}
-                        onChange={(e) => updateWsDraftStage(idx, { defaultRole: e.target.value })}
-                        className="h-8 min-w-0 flex-1 rounded-lg border border-[#0EA5E9]/18 bg-white px-2 text-xs text-[#0F2936]"
-                      >
-                        {availableRoleOptions.map((roleOpt) => (
-                          <option key={roleOpt} value={roleOpt}>
-                            {roleOpt}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => removeWsDraftStage(idx)}
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7A9AA8] hover:text-[#E11D48]"
-                        aria-label="Удалить этап"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                    <input
+                      type="text"
+                      value={st.note || ''}
+                      onChange={(e) => updateWsDraftStage(idx, { note: e.target.value })}
+                      placeholder="Краткая заметка или результат этапа (необязательно)"
+                      className="h-7 w-full rounded-lg border border-[#0EA5E9]/12 bg-[#F8FCFD] px-2.5 text-[11px] text-[#4C6D7C]"
+                    />
                   </div>
                 ))}
               </div>
@@ -1285,25 +1762,38 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                 Своих шаблонов этапов работ пока нет
               </h3>
               <p className="mt-1 max-w-md text-xs text-[#547585]">
-                Создайте типовой график задач с длительностью и ролями или сохраните готовый график
-                из любого проекта в один клик.
+                Загрузите базовый 5-этапный график для диаграммы Ганта или создайте свой набор
+                этапов с ролями и сроками.
               </p>
               {canEdit && (
-                <button
-                  type="button"
-                  onClick={openCreateWsTemplate}
-                  className="btn-pulse mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Создать первый шаблон этапов
-                </button>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  {onRestoreStandardTemplates && (
+                    <button
+                      type="button"
+                      onClick={() => runDuplicateLocked(onRestoreStandardTemplates)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#0D9488]/30 bg-[#F0FDFA] px-4 text-xs font-semibold text-[#0F766E] hover:bg-[#0D9488] hover:text-white"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Загрузить базовый график
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openCreateWsTemplate}
+                    className="btn-pulse inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-semibold"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Создать с нуля
+                  </button>
+                </div>
               )}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {workStageTemplates.map((tpl) => {
                 const totalDays = tpl.stages.reduce(
-                  (acc, s) => acc + (s.durationUnit === 'weeks' ? s.durationValue * 7 : s.durationValue),
+                  (acc, s) =>
+                    acc + (s.durationUnit === 'weeks' ? s.durationValue * 7 : s.durationValue),
                   0
                 );
                 return (
@@ -1325,7 +1815,7 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                       </div>
 
                       <ul className="space-y-1 text-xs text-[#4C6D7C]">
-                        {tpl.stages.slice(0, 5).map((st, i) => (
+                        {tpl.stages.slice(0, 6).map((st, i) => (
                           <li key={st.id} className="flex items-center justify-between gap-2">
                             <span className="truncate">
                               {i + 1}. {st.title}
@@ -1336,9 +1826,9 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                             </span>
                           </li>
                         ))}
-                        {tpl.stages.length > 5 && (
+                        {tpl.stages.length > 6 && (
                           <li className="text-[11px] text-[#7A9AA8]">
-                            и ещё {tpl.stages.length - 5} этапов...
+                            и ещё {tpl.stages.length - 6} этапов...
                           </li>
                         )}
                       </ul>
@@ -1386,7 +1876,9 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDuplicateWorkStageTemplate(tpl)}
+                            onClick={() =>
+                              runDuplicateLocked(() => onDuplicateWorkStageTemplate(tpl))
+                            }
                             className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
                           >
                             <Copy className="h-3 w-3" />
@@ -1412,7 +1904,240 @@ export const StudioLibraryView: React.FC<StudioLibraryViewProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 3: STUDIO NOTES, SNIPPETS & LINKS                                 */}
+      {/* TAB 3: STUDIO ROLE TEMPLATES                                          */}
+      {/* ===================================================================== */}
+      {subTab === 'roles' && (
+        <div className="space-y-4">
+          {!canManageRoles && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-[#92400E]">
+              Режим просмотра ролей: создавать, редактировать и удалять шаблоны ролей может роль с
+              правами управления настройками студии.
+            </div>
+          )}
+
+          {roleEditorOpen && canManageRoles && (
+            <form onSubmit={handleSubmitRole} className="bento-card space-y-4 p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2 border-b border-[#0EA5E9]/14 pb-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-[#0D9488]" />
+                  <h2 className="text-sm font-bold text-[#0F2936]">
+                    {roleIsNew ? 'Создать свою роль студии' : `Настроить роль «${roleDraft.name}»`}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRoleEditorOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-[#0EA5E9]/20 bg-white text-[#547585]"
+                  aria-label="Закрыть форму"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {roleError && (
+                <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-[#FFF1F2] px-3 py-2 text-xs font-medium text-[#E11D48]">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{roleError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Название роли *
+                  </label>
+                  <input
+                    type="text"
+                    value={roleDraft.name}
+                    onChange={(e) => {
+                      setRoleDraft((p) => ({ ...p, name: e.target.value }));
+                      if (roleError) setRoleError(null);
+                    }}
+                    placeholder="Например: Старший дизайнер или Менеджер проектов"
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#4C6D7C]">
+                    Описание роли (необязательно)
+                  </label>
+                  <input
+                    type="text"
+                    value={roleDraft.description || ''}
+                    onChange={(e) => setRoleDraft((p) => ({ ...p, description: e.target.value }))}
+                    placeholder="Зона ответственности в студии"
+                    className="h-9 w-full rounded-xl border border-[#0EA5E9]/22 bg-white px-3 text-xs text-[#0F2936]"
+                  />
+                </div>
+              </div>
+
+              {roleDraft.id === 'director' ? (
+                <div className="rounded-xl border border-[#0D9488]/25 bg-[#F0FDFA] px-3.5 py-2.5 text-xs text-[#0F766E]">
+                  Роль владельца студии всегда сохраняет полный набор прав; можно изменить её
+                  отображаемое название и описание.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {ROLE_PERMISSION_GROUPS.map((group) => {
+                    const items = ROLE_PERMISSION_META.filter((m) => m.group === group.id);
+                    if (!items.length) return null;
+                    return (
+                      <div
+                        key={group.id}
+                        className="rounded-2xl border border-[#0EA5E9]/14 bg-[#F6FBFD] p-3"
+                      >
+                        <div className="text-xs font-semibold text-[#0F2936]">{group.title}</div>
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {items.map((meta) => {
+                            const checked = Boolean(roleDraft.permissions[meta.key]);
+                            return (
+                              <label
+                                key={meta.key}
+                                className={`flex cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 text-xs transition-colors ${
+                                  checked
+                                    ? 'border-[#0D9488]/35 bg-white text-[#0F2936]'
+                                    : 'border-[#0EA5E9]/12 bg-white/70 text-[#547585]'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleRolePermission(meta.key)}
+                                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#0D9488]"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-semibold leading-snug">{meta.label}</div>
+                                  <div className="mt-0.5 text-[11px] leading-snug text-[#64748B]">
+                                    {meta.description}
+                                  </div>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRoleEditorOpen(false)}
+                  className="h-9 rounded-full border border-[#0EA5E9]/22 bg-white px-4 text-xs font-medium text-[#4C6D7C]"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  className="btn-pulse inline-flex h-9 items-center gap-1.5 rounded-full px-5 text-xs font-semibold"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {roleIsNew ? 'Создать роль' : 'Сохранить права'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {editableRoles.map((r) => {
+              const enabledCount = countEnabledPermissions(r.permissions);
+              return (
+                <article
+                  key={r.id}
+                  className="bento-card flex min-w-0 flex-col justify-between gap-3 p-4"
+                >
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="truncate text-sm font-bold text-[#0F2936]">{r.name}</h3>
+                          <span className="rounded-full bg-[#F4FAFC] px-2 py-0.5 text-[10px] font-semibold text-[#547585]">
+                            {r.isSystem ? 'Базовая' : 'Своя роль'}
+                          </span>
+                          {r.permissions.readOnlyMode && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-[#B45309]">
+                              Только просмотр
+                            </span>
+                          )}
+                        </div>
+                        {r.description && (
+                          <p className="mt-1 text-xs text-[#547585]">{r.description}</p>
+                        )}
+                      </div>
+                      <span className="shrink-0 rounded-full bg-[#F0FDFA] px-2.5 py-1 font-mono text-[11px] font-bold text-[#0D9488] whitespace-nowrap">
+                        {enabledCount} / {TOTAL_CAPABILITY_PERMISSIONS}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1 text-[10px] text-[#4C6D7C]">
+                      {ROLE_PERMISSION_META.filter(
+                        (m) => m.key !== 'readOnlyMode' && r.permissions[m.key]
+                      )
+                        .slice(0, 6)
+                        .map((m) => (
+                          <span
+                            key={m.key}
+                            className="rounded-full border border-[#0EA5E9]/16 bg-white px-2 py-0.5"
+                          >
+                            {m.shortLabel}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+
+                  {canManageRoles && (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[#0EA5E9]/12 pt-3">
+                      <button
+                        type="button"
+                        onClick={() => openEditRole(r)}
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        Изменить
+                      </button>
+                      {onAddRole && (
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateRole(r)}
+                          className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#0F2936] hover:border-[#0D9488]"
+                        >
+                          <Copy className="h-3 w-3" />
+                          Копия
+                        </button>
+                      )}
+                      {r.isSystem && r.id !== 'director' && onResetRoleToPreset && (
+                        <button
+                          type="button"
+                          onClick={() => onResetRoleToPreset(r)}
+                          className="inline-flex h-8 items-center gap-1 rounded-full border border-[#0EA5E9]/20 bg-white px-3 text-[11px] font-medium text-[#4C6D7C] hover:border-[#0284C7]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Сброс
+                        </button>
+                      )}
+                      {!r.isSystem && r.id !== 'director' && onDeleteRole && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRole(r)}
+                          className="inline-flex h-8 items-center gap-1 rounded-full border border-rose-200 bg-white px-3 text-[11px] font-medium text-[#E11D48] hover:bg-[#FFF1F2]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Удалить
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 4: STUDIO NOTES, SNIPPETS & LINKS                                 */}
       {/* ===================================================================== */}
       {subTab === 'notes' && (
         <div className="space-y-4">

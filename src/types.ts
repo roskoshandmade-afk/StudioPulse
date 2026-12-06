@@ -309,14 +309,18 @@ export interface CommercialProposal {
   paymentTemplate: ProposalPaymentTemplate;
   stageWorkingDays: number[];
   stageDurationUnits?: ProposalDurationUnit[]; // Единицы срока для каждого этапа
-  stageTitles?: string[]; // Редактируемый состав/название каждого этапа
+  stageTitles?: string[]; // Редактируемый заголовок каждого этапа
+  stageDetails?: string[]; // Подробный редактируемый состав работ внутри каждого этапа
   customStageAmounts?: Array<number | null>; // Ручные округлённые суммы этапов с автопересчётом %
-  durationLabel?: string; // Например: «45 рабочих дней»
-  isDurationLabelManual?: boolean; // true, если общий срок отредактирован вручную
+  workStartLabel?: string; // Старт работы (например: «После внесения предоплаты 1 этапа»)
+  averageDurationLabel?: string; // Средний срок (например: «1 месяц»)
+  durationLabel?: string; // Полный срок (например: «от 30 до 50 дней» или «30 дней»)
+  isDurationLabelManual?: boolean; // true, если полный срок отредактирован вручную
+  selectionFormatNote?: string; // Формат подбора в салонах (очно / удалённый формат)
   outsideProjectItems?: string[]; // Схема 3 этапа: раздел «Вне проекта»
   whatsMoreItems?: string[]; // Схема 2 этапа: раздел «Что ещё»
   bonusText?: string; // Схема 2 этапа: раздел «БОНУС»
-  handoverItems?: string[]; // Блок «Что вы получаете на руки»
+  handoverItems?: string[]; // Блок «Состав альбома дизайн-проекта / Что вы получаете на руки»
   albumFormat: string;
   revisionRounds?: number;
   validityDays?: number;
@@ -342,8 +346,13 @@ export interface StudioProposalTemplate {
   paymentTemplate: ProposalPaymentTemplate;
   stageShares: number[];
   stageTitles: string[];
+  stageDetails?: string[];
   stageDurations: number[];
   stageDurationUnits: ProposalDurationUnit[];
+  workStartLabel?: string;
+  averageDurationLabel?: string;
+  fullDurationLabel?: string;
+  selectionFormatNote?: string;
   measurementMode: ProposalMeasurementMode;
   measurementAdvanceAmount: number;
   measurementDurationValue: number;

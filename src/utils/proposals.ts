@@ -32,32 +32,93 @@ export const PROPOSAL_DURATION_UNIT_OPTIONS: Array<{
   shortLabel: string;
   label: string;
 }> = [
-  { value: 'working_days', shortLabel: 'раб.\u00A0дн.', label: 'раб. дн.' },
   { value: 'days', shortLabel: 'дн.', label: 'дней' },
+  { value: 'working_days', shortLabel: 'раб.\u00A0дн.', label: 'раб. дн.' },
   { value: 'weeks', shortLabel: 'нед.', label: 'недель' },
 ];
 
+export const DEFAULT_WORK_START_3STAGE =
+  'В течение 3 дней после согласования КП и внесения предоплаты 1 этапа';
+export const DEFAULT_WORK_START_2STAGE =
+  'Сразу после согласования КП и внесения предоплаты 1 этапа';
+export const DEFAULT_AVERAGE_DURATION_LABEL = '1 месяц';
+export const DEFAULT_FULL_DURATION_3STAGE = 'от 30 до 50 дней';
+export const DEFAULT_FULL_DURATION_2STAGE = '30 дней';
+export const DEFAULT_SELECTION_FORMAT_2STAGE =
+  'Подбор материалов в салонах с дизайнером (возможен удалённый формат)';
+
+/**
+ * 3-stage template («средний метраж, до 100 м²»): «Вне проекта»
+ */
 export const DEFAULT_OUTSIDE_PROJECT_ITEMS: string[] = [
-  'Инженерные разделы: отопление, вентиляция, кондиционирование, слаботочные сети и электропроект',
-  'Согласование перепланировки в контролирующих органах и БТИ',
-  'Авторский надзор и комплектация объекта (подключаются отдельно)',
-  'Выезд на замеры за пределы города рассчитывается отдельно',
+  'Выезд на замеры и первичная консультация на объекте (10\u00A0000\u00A0₽, сумма засчитывается в аванс 1 этапа)',
+  'Выезды по салонам отделочных материалов, освещения, сантехники и мебели',
+  'Выезд на объект после утверждения проекта к строительной бригаде для передачи и разбора чертежей',
 ];
 
+/**
+ * 3-stage template («средний метраж, до 100 м²»): «В проектную часть войдёт»
+ * Концепция по аналогам + 14 пунктов чертежей/развёрток/ведомостей + 3D-визуализации с правками в рамках концепции.
+ */
+export const DEFAULT_DELIVERABLES_3STAGE_MEDIUM: string[] = [
+  'Стилевая и цветовая концепция интерьера по аналогам и референсам',
+  '1. Обмерный план помещений с привязкой инженерных коммуникаций',
+  '2. План демонтажа перегородок и существующих конструкций',
+  '3. План монтажа новых перегородок и конструктивных элементов',
+  '4. Планировочное решение с расстановкой мебели и оборудования',
+  '5. План помещений после перепланировки с точными размерами и экспликацией',
+  '6. План напольных покрытий с направлением укладки, стыками и площадями',
+  '7. План тёплых полов с привязкой зон и терморегуляторов',
+  '8. План потолков с уровнями, нишами, карнизами и узлами примыканий',
+  '9. План размещения осветительных приборов с точными привязками',
+  '10. План выключателей и сценариев управления освещением',
+  '11. План размещения розеток, силовых и слаботочных электровыводов',
+  '12. План привязки сантехнического оборудования и выводов воды',
+  '13. Развёртки стен всех помещений с раскладкой плитки, отделки и декора',
+  '14. Ведомости отделочных материалов, дверей, освещения, сантехники и мебели',
+  'Фотореалистичные 3D-визуализации всех помещений с правками в рамках утверждённой концепции',
+];
+
+/**
+ * 2-stage template («новое, 50% / 50%»): «В проект войдёт»
+ */
+export const DEFAULT_DELIVERABLES_2STAGE_NEW: string[] = [
+  'Обмерный план помещений и фотофиксация объекта',
+  'Планировочные рекомендации, зонирование и финальная расстановка мебели',
+  'Подбор материалов в салонах с дизайнером (или в удалённом формате)',
+  'Коллажи / mood board и утверждение стилевого направления',
+  'Печать черновой части проекта и 3D-визуализация санузла и кухни на 1 этапе',
+  'Полная рабочая документация и все 3D-визуализации помещений на 2 этапе',
+  'Схемы электрики, освещения, выключателей и размещения кондиционеров',
+  'Правки в рамках утверждённой концепции и обсуждение проекта с подрядчиком',
+  'Печать готового проектного альбома формата А3 в 2 экземплярах',
+];
+
+/**
+ * 2-stage template («новое, 50% / 50%»): «Что ещё»
+ */
 export const DEFAULT_WHATS_MORE_ITEMS: string[] = [
-  'Понятная фиксация этапов и промежуточных согласований в рабочем чате с дизайнером',
-  'Техническая поддержка прораба и ответы на вопросы по чертежам на старте ремонта',
-  'Возможность подключить авторский надзор и комплектацию после завершения проекта',
+  'Правки в рамках утверждённой концепции на каждом этапе проектирования',
+  'Обсуждение проектных решений, узлов и чертежей со строительным подрядчиком',
+  'Подбор отделочных материалов и оборудования в салонах или в удалённом формате',
+  'Печать черновой части после 1 этапа и готового альбома в 2 экземплярах на финале',
 ];
 
+/**
+ * 2-stage template («новое, 50% / 50%»): «БОНУС»
+ */
 export const DEFAULT_BONUS_TEXT =
-  'Партнёрские скидки от проверенных салонов отделочных материалов, освещения и мебели, а также выездная консультация дизайнера при подборе базовых отделок.';
+  'Бесплатная консультация и выезд на объект проверенных специалистов: двери, освещение и потолки, декоративщики, корпусная мебель и смежные подрядчики.';
 
+/**
+ * Описание состава альбома дизайн-проекта («Что вы получаете на руки»)
+ */
 export const DEFAULT_HANDOVER_ITEMS: string[] = [
-  'Печатный проектный альбом формата А3 в 2 экземплярах (для вас и строительной бригады)',
-  'Полный комплект рабочих чертежей: планировка, демонтаж и монтаж, электрика, свет, сантехника, развёртки стен',
-  'Ведомости отделочных материалов, освещения, сантехники и мебели с артикулами и объёмами',
-  'Фотореалистичные 3D-визуализации всех помещений и электронная версия в PDF',
+  'Печатный альбом дизайн-проекта формата А3 в 2 экземплярах (для вас и строительной бригады)',
+  'Обмерный план, планировочные решения, планы демонтажа и монтажа перегородок',
+  'Схемы электрики, розеток, освещения, выключателей и размещения кондиционеров',
+  'Планы полов, тёплых полов, потолков, сантехнических привязок и развёртки стен',
+  'Фотореалистичные 3D-визуализации, коллажи / mood board, ведомости отделки и электронный PDF',
 ];
 
 export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> = {
@@ -66,19 +127,19 @@ export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> =
     title: 'Планировочное решение',
     shortTitle: 'Планировка',
     defaultRatePerSqm: 1200,
-    subtitle: 'Обмеры, 3 варианта планировки, план демонтажа/монтажа, расстановка мебели',
-    defaultWorkingDays3: [10, 14, 6],
-    defaultWorkingDays2: [15, 15],
+    subtitle: 'Обмеры, планировочные рекомендации, зонирование, демонтаж/монтаж и расстановка мебели',
+    defaultWorkingDays3: [5, 7, 5],
+    defaultWorkingDays2: [10, 10],
     deliverables3Stage: [
       'Выезд на объект, лазерные обмеры помещений и фотофиксация',
       'Обмерный план с привязкой инженерных коммуникаций',
-      'Разработка 3 вариантов планировочного решения с эргономическим зонированием',
+      'Планировочные рекомендации, зонирование и варианты расстановки мебели',
       'Итоговый утверждённый план расстановки мебели и оборудования',
       'План демонтажа и монтажа перегородок с точными размерами',
     ],
     deliverables2Stage: [
       'Выезд, лазерные обмеры и составление обмерного плана',
-      'Разработка планировочных вариантов и утверждение финальной расстановки мебели',
+      'Планировочные рекомендации, зонирование и утверждение расстановки мебели',
       'План демонтажа и монтажа перегородок с привязкой инженерных узлов',
     ],
   },
@@ -86,44 +147,33 @@ export const PROPOSAL_TARIFFS: Record<ProposalTariffKey, ProposalTariffPreset> =
     key: 'working',
     title: 'Рабочий проект (Чертежи)',
     shortTitle: 'Чертежи',
-    defaultRatePerSqm: 2200,
-    subtitle: 'Планировка + полный альбом рабочих чертежей для строителей',
-    defaultWorkingDays3: [10, 18, 12],
+    defaultRatePerSqm: 2000,
+    subtitle: 'Планировка + полный альбом рабочих чертежей и ведомостей для строителей',
+    defaultWorkingDays3: [8, 12, 10],
     defaultWorkingDays2: [15, 15],
     deliverables3Stage: [
       'Обмерный план, ТЗ и утверждённое планировочное решение (демонтаж, монтаж, мебель)',
       'Планы полов, тёплых полов, потолков, разрезы и узлы примыканий',
-      'Планы электрики: розетки, электровыводы, освещение и сценарии выключателей',
+      'Схемы электрики: розетки, электровыводы, освещение, выключатели и кондиционеры',
       'План сантехнических привязок и развёртки стен всех помещений',
       'Ведомость отделочных площадей и полный альбом рабочих чертежей для стройки',
     ],
     deliverables2Stage: [
-      'Обмерный план, планировочное решение и расстановка мебели',
-      'Планы демонтажа, монтажа, полов, потолков, электрики и сантехнических привязок',
-      'Развёртки стен и ведомость отделочных площадей для строительной бригады',
+      'Обмерный план, планировочные рекомендации и расстановка мебели',
+      'Планы демонтажа, монтажа, полов, потолков, электрики, освещения и кондиционеров',
+      'Развёртки стен, ведомости отделки и печать альбома для строительной бригады',
     ],
   },
   full: {
     key: 'full',
     title: 'Полный дизайн-проект',
     shortTitle: 'Полный проект',
-    defaultRatePerSqm: 3500,
-    subtitle: 'Планировка + 3D-визуализация всех помещений + чертежи + ведомости',
-    defaultWorkingDays3: [10, 22, 13],
+    defaultRatePerSqm: 2500,
+    subtitle: 'Средний метраж до 100 м²: концепция, 14 разделов чертежей, 3D-визуализации и альбом',
+    defaultWorkingDays3: [10, 10, 10],
     defaultWorkingDays2: [15, 15],
-    deliverables3Stage: [
-      'Лазерные обмеры, подробное ТЗ и разработка планировочного решения',
-      'Стилевая концепция, цветовая палитра и подбор отделочных материалов',
-      'Фотореалистичная 3D-визуализация всех проектируемых помещений',
-      'Полный альбом рабочих чертежей (электрика, свет, сантехника, развёртки, узлы)',
-      'Ведомость отделочных материалов, освещения, сантехники и мебели',
-    ],
-    deliverables2Stage: [
-      'Обмерный план, ТЗ и утверждённое планировочное решение с расстановкой мебели',
-      'Концепция интерьера и 3D-визуализация основных помещений',
-      'Рабочий альбом чертежей для строительной бригады (планы, электрика, свет, развёртки)',
-      'Ведомость отделочных материалов, мебели и освещения',
-    ],
+    deliverables3Stage: [...DEFAULT_DELIVERABLES_3STAGE_MEDIUM],
+    deliverables2Stage: [...DEFAULT_DELIVERABLES_2STAGE_NEW],
   },
 };
 
@@ -179,21 +229,33 @@ export function getDefaultDeliverablesForTemplate(
 export function getDefaultStageTitles(template: ProposalPaymentTemplate): string[] {
   if (template === '2-stage-50-50') {
     return [
-      '1 этап: обмеры, планировочное решение и концепция',
-      '2 этап: визуализация, рабочие чертежи и выдача альбома',
+      '1 этап (50%): обмерный план, планировка, коллажи и 3D санузла и кухни',
+      '2 этап (50%): рабочая документация, все 3D и печать альбома (2 экз.)',
     ];
   }
   return [
-    '1 этап: обмеры, планировочное решение и концепция',
-    '2 этап: 3D-визуализация и согласование материалов',
-    '3 этап: альбом рабочих чертежей, ведомости и выдача',
+    '1 этап (30%): обмеры, планировочное решение и концепция по аналогам',
+    '2 этап (50%): подбор материалов и 3D-визуализация помещений',
+    '3 этап (20%, остаток): рабочие чертежи, развёртки, ведомости и выдача',
+  ];
+}
+
+export function getDefaultStageDetails(template: ProposalPaymentTemplate): string[] {
+  if (template === '2-stage-50-50') {
+    return [
+      'Обмерный план, планировочные рекомендации и зонирование, подбор в салонах (возможен удалённый формат), коллажи / mood board, печать черновой части, 3D-визуализация санузла и кухни.',
+      'Рабочая документация, все 3D-визуализации, схемы электрики, освещения и кондиционеров, правки в рамках концепции, обсуждение с подрядчиком, печать проектного альбома в 2 экземплярах.',
+    ];
+  }
+  return [
+    'Выезд на замеры, обмерный план, планировочное решение и стилевая концепция по аналогам (выезд на замеры 10\u00A0000\u00A0₽ засчитывается в аванс).',
+    'Подбор базовых отделок и фотореалистичные 3D-визуализации помещений с правками в рамках концепции.',
+    'Полный комплект из 14 пунктов рабочих чертежей, развёрток стен и ведомостей материалов, выдача альбома и передача строительной бригаде.',
   ];
 }
 
 export function getDefaultStageUnits(template: ProposalPaymentTemplate): ProposalDurationUnit[] {
-  return template === '2-stage-50-50'
-    ? ['working_days', 'working_days']
-    : ['working_days', 'working_days', 'working_days'];
+  return template === '2-stage-50-50' ? ['days', 'days'] : ['days', 'days', 'days'];
 }
 
 export function getDefaultStageShares(template: ProposalPaymentTemplate): number[] {
@@ -208,6 +270,10 @@ export function getDefaultStageDays(
   return template === '2-stage-50-50'
     ? [...preset.defaultWorkingDays2]
     : [...preset.defaultWorkingDays3];
+}
+
+export function getDefaultWorkStartLabel(template: ProposalPaymentTemplate): string {
+  return template === '2-stage-50-50' ? DEFAULT_WORK_START_2STAGE : DEFAULT_WORK_START_3STAGE;
 }
 
 export function resolveMeasurementMode(proposal: CommercialProposal): ProposalMeasurementMode {
@@ -280,7 +346,7 @@ export function computeAutoProjectDurationLabel(
     durationUnit: ProposalDurationUnit;
   }
 ): string {
-  if (!stages.length) return '0\u00A0рабочих\u00A0дней';
+  if (!stages.length) return '0\u00A0дней';
 
   const units = stages.map((s) => s.durationUnit);
   const allSameUnit = units.every((u) => u === units[0]);
@@ -352,10 +418,16 @@ export function getDefaultDurationLabel(
   template: ProposalPaymentTemplate,
   tariffKey: ProposalTariffKey = 'full'
 ): string {
+  if (template === '3-stage-30-50-20' && tariffKey === 'full') {
+    return DEFAULT_FULL_DURATION_3STAGE;
+  }
+  if (template === '2-stage-50-50' && tariffKey === 'full') {
+    return DEFAULT_FULL_DURATION_2STAGE;
+  }
   const days = getDefaultStageDays(tariffKey, template);
   const units = getDefaultStageUnits(template);
   return computeAutoProjectDurationLabel(
-    days.map((d, idx) => ({ durationValue: d, durationUnit: units[idx] || 'working_days' }))
+    days.map((d, idx) => ({ durationValue: d, durationUnit: units[idx] || 'days' }))
   );
 }
 
@@ -405,6 +477,7 @@ export function recalculateStagePercentages(
 export interface CalculatedPaymentStage {
   order: number;
   title: string;
+  detail: string;
   sharePercent: number;
   workingDays: number;
   durationValue: number;
@@ -420,6 +493,7 @@ export interface ProposalFinancialBreakdown {
   safeAreaSqm: number;
   isAreaValid: boolean;
   ratePerSqm: number;
+  discountedRatePerSqm: number;
   baseDesignTotal: number;
   extrasTotal: number;
   subtotalBeforeDiscount: number;
@@ -496,6 +570,7 @@ export function calculateProposalFinancials(
   const defaultShares = getDefaultStageShares(proposal.paymentTemplate);
   const defaultDays = getDefaultStageDays(proposal.tariffKey, proposal.paymentTemplate);
   const defaultTitles = getDefaultStageTitles(proposal.paymentTemplate);
+  const defaultDetails = getDefaultStageDetails(proposal.paymentTemplate);
   const defaultUnits = getDefaultStageUnits(proposal.paymentTemplate);
 
   // Compute default auto-split amounts
@@ -533,6 +608,9 @@ export function calculateProposalFinancials(
     : calculatedTotalBeforeCustomStages;
 
   const effectiveRatePerSqm = safeAreaSqm > 0 ? Math.round(finalTotal / safeAreaSqm) : 0;
+  const discountedDesignTotal = Math.max(0, baseDesignTotal - Math.min(baseDesignTotal, discountAmount));
+  const discountedRatePerSqm =
+    safeAreaSqm > 0 ? Math.round(discountedDesignTotal / safeAreaSqm) : ratePerSqm;
 
   const resolvedShares = hasCustomStageAmounts
     ? recalculateStagePercentages(resolvedRawAmounts, defaultShares)
@@ -546,7 +624,7 @@ export function calculateProposalFinancials(
     Math.round(Number(proposal.measurementDurationValue) || 3)
   );
   const measurementDurationUnit: ProposalDurationUnit =
-    proposal.measurementDurationUnit || 'working_days';
+    proposal.measurementDurationUnit || 'days';
   const measurementDurationFormatted = formatDurationWithUnit(
     measurementDurationValue,
     measurementDurationUnit,
@@ -560,12 +638,14 @@ export function calculateProposalFinancials(
   let remainingAdvanceToDeduct = measurementAdvance;
   let advanceOverflowApplied = false;
 
+  const hasExplicitDetails = Array.isArray(proposal.stageDetails);
+
   const stages: CalculatedPaymentStage[] = Array.from({ length: stageCount }).map((_, idx) => {
     const rawVal = Number(proposal.stageWorkingDays?.[idx]);
     const durationValue =
-      Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : defaultDays[idx] || 15;
+      Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : defaultDays[idx] || 10;
     const durationUnit: ProposalDurationUnit =
-      proposal.stageDurationUnits?.[idx] || defaultUnits[idx] || 'working_days';
+      proposal.stageDurationUnits?.[idx] || defaultUnits[idx] || 'days';
     const workingDays = toWorkingDaysEquivalent(durationValue, durationUnit);
 
     const customTitle = proposal.stageTitles?.[idx];
@@ -573,6 +653,12 @@ export function calculateProposalFinancials(
       typeof customTitle === 'string' && customTitle.trim().length > 0
         ? customTitle.trim()
         : defaultTitles[idx];
+
+    const detail = hasExplicitDetails
+      ? typeof proposal.stageDetails?.[idx] === 'string'
+        ? proposal.stageDetails[idx].trim()
+        : ''
+      : defaultDetails[idx] || '';
 
     const rawAmount = resolvedRawAmounts[idx] ?? 0;
     const deducted = Math.min(rawAmount, remainingAdvanceToDeduct);
@@ -584,7 +670,7 @@ export function calculateProposalFinancials(
 
     let note: string | undefined;
     if (deducted > 0) {
-      note = `Зачтён аванс за замеры: −${formatCurrency(deducted)}`;
+      note = `Зачтён выезд на замеры / КП: −${formatCurrency(deducted)}`;
     } else if (idx === 0 && measurementMode === 'paid_green' && measurementPaidAmount > 0) {
       note = `Замеры (${measurementDurationFormatted}) входят в срок 1 этапа`;
     }
@@ -592,6 +678,7 @@ export function calculateProposalFinancials(
     return {
       order: idx + 1,
       title,
+      detail,
       sharePercent: resolvedShares[idx] ?? 0,
       workingDays,
       durationValue,
@@ -625,6 +712,7 @@ export function calculateProposalFinancials(
     safeAreaSqm,
     isAreaValid,
     ratePerSqm,
+    discountedRatePerSqm,
     baseDesignTotal,
     extrasTotal,
     subtotalBeforeDiscount,
@@ -783,13 +871,17 @@ export function createNewProposalDraft(
     measurementAdvanceAmount: 10000,
     measurementMode: 'deduct',
     measurementDurationValue: 3,
-    measurementDurationUnit: 'working_days',
+    measurementDurationUnit: 'days',
     paymentTemplate: template,
     stageWorkingDays: [...preset.defaultWorkingDays3],
     stageDurationUnits: getDefaultStageUnits(template),
     stageTitles: getDefaultStageTitles(template),
-    durationLabel: getDefaultDurationLabel(template, 'full'),
-    isDurationLabelManual: false,
+    stageDetails: getDefaultStageDetails(template),
+    workStartLabel: DEFAULT_WORK_START_3STAGE,
+    averageDurationLabel: DEFAULT_AVERAGE_DURATION_LABEL,
+    durationLabel: DEFAULT_FULL_DURATION_3STAGE,
+    isDurationLabelManual: true,
+    selectionFormatNote: '',
     outsideProjectItems: [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
     whatsMoreItems: [...DEFAULT_WHATS_MORE_ITEMS],
     bonusText: DEFAULT_BONUS_TEXT,
@@ -832,13 +924,17 @@ export function createSampleProposal(studioName?: string): CommercialProposal {
     measurementAdvanceAmount: 10000,
     measurementMode: 'deduct',
     measurementDurationValue: 3,
-    measurementDurationUnit: 'working_days',
+    measurementDurationUnit: 'days',
     paymentTemplate: template,
     stageWorkingDays: [...preset.defaultWorkingDays3],
     stageDurationUnits: getDefaultStageUnits(template),
     stageTitles: getDefaultStageTitles(template),
-    durationLabel: getDefaultDurationLabel(template, 'full'),
-    isDurationLabelManual: false,
+    stageDetails: getDefaultStageDetails(template),
+    workStartLabel: DEFAULT_WORK_START_3STAGE,
+    averageDurationLabel: DEFAULT_AVERAGE_DURATION_LABEL,
+    durationLabel: DEFAULT_FULL_DURATION_3STAGE,
+    isDurationLabelManual: true,
+    selectionFormatNote: '',
     outsideProjectItems: [...DEFAULT_OUTSIDE_PROJECT_ITEMS],
     whatsMoreItems: [...DEFAULT_WHATS_MORE_ITEMS],
     bonusText: DEFAULT_BONUS_TEXT,
@@ -849,7 +945,7 @@ export function createSampleProposal(studioName?: string): CommercialProposal {
     studioEmail: '',
     directorName: (studioName || '').trim(),
     extraNotes:
-      'Аванс за выезд и лазерные обмеры (10\u00A0000\u00A0₽) полностью засчитывается в счёт 1 этапа.',
+      'Выезд на замеры и КП (10\u00A0000\u00A0₽) полностью засчитывается в аванс 1 этапа.',
   };
 }
 

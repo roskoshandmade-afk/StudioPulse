@@ -20,15 +20,15 @@ import {
   DEFAULT_WHATS_MORE_ITEMS,
   PROPOSAL_TARIFFS,
 } from './proposals';
+import { stripServiceWordsForClientDoc } from './studioTemplates';
 
 /**
- * Replaces breakable spaces before currency/unit symbols and inside digit groups
- * with non-breaking spaces (\u00A0), and removes em-dashes so PDF lines stay clean
- * and never orphan ₽, м², %, дн., or нед. on mobile screens.
+ * Strips internal tags and em-dashes, and replaces breakable spaces before currency/unit
+ * symbols and inside digit groups with non-breaking spaces (\u00A0) so PDF lines stay
+ * clean and never orphan ₽, м², %, дн., or нед. on mobile screens.
  */
 function sanitizePdfText(raw: string): string {
-  return raw
-    .replace(/\s*—\s*/g, ': ')
+  return stripServiceWordsForClientDoc(raw || '')
     .replace(/(\d)\s+(?=\d{3}\b)/g, '$1\u00A0')
     .replace(/(\d)\s+(₽|м²|%|раб\.\s*дн\.|дн\.|нед\.)/g, (_, num, unit) => {
       return `${num}\u00A0${String(unit).replace(/\s+/g, '\u00A0')}`;
@@ -38,8 +38,8 @@ function sanitizePdfText(raw: string): string {
 /**
  * Generates and downloads a mobile-friendly A4 branded `.pdf` for a CommercialProposal
  * using embedded Cyrillic fonts, White-Label studio branding, atomic number/unit formatting,
- * colored discount callout (only when discount > 0), 3 measurement modes, and strict
- * zero-blank-trailing-page pagination.
+ * colored discount callout (only when discount > 0), 3 measurement modes, stage work details,
+ * and strict zero-blank-trailing-page pagination.
  */
 export async function exportProposalPdf(
   proposal: CommercialProposal,
@@ -93,24 +93,24 @@ export async function exportProposalPdf(
   };
 
   const drawBulletList = (items: string[]) => {
-    const clean = items.map((s) => sanitizePdfText(s.trim())).filter(Boolean);
+    const clean = items.map((s) => sanitizePdfText(s)).filter(Boolean);
     if (!clean.length) return;
     doc.setFont('ArchSans', 'normal');
-    doc.setFontSize(10);
+    doc.setFontSize(9.8);
     for (let i = 0; i < clean.length; i++) {
       const item = clean[i];
       const lines = doc.splitTextToSize(item, contentW - 7.5) as string[];
-      const blockH = Math.max(6, lines.length * 4.9 + 1.8);
+      const blockH = Math.max(5.6, lines.length * 4.6 + 1.6);
       ensureSpace(blockH);
       doc.setFillColor(13, 148, 136);
-      doc.circle(marginX + 2.1, y - 1.2, 0.9, 'F');
+      doc.circle(marginX + 2.1, y - 1.2, 0.85, 'F');
       doc.setFont('ArchSans', 'normal');
-      doc.setFontSize(10);
+      doc.setFontSize(9.8);
       doc.setTextColor(26, 48, 60);
       doc.text(lines, marginX + 6, y);
       y += blockH;
     }
-    y += 3;
+    y += 2.8;
   };
 
   // =========================================================================
@@ -137,8 +137,10 @@ export async function exportProposalPdf(
     doc.setFont('ArchSans', 'normal');
     doc.setFontSize(8.4);
     doc.setTextColor(96, 126, 140);
-    const shortContacts = (doc.splitTextToSize(brandContacts, 92) as string[])[0] || brandContacts;
-    doc.text(shortContacts, marginX + contentW, y + 15.2, { align: 'right' });
+    const shortContacts = (doc.splitTextToSize(sanitizePdfText(brandContacts), 92) as string[])[0] || '';
+    if (shortContacts) {
+      doc.text(shortContacts, marginX + contentW, y + 15.2, { align: 'right' });
+    }
   }
 
   y += 19.5;
@@ -148,65 +150,146 @@ export async function exportProposalPdf(
   y += 7;
 
   // =========================================================================
-  // 2. OBJECT & CLIENT PASSPORT CARD (EMPTY FIELDS COMPLETELY HIDDEN)
+  // 2. OBJECT & CLIENT PASSPORT CARD (DYNAMIC HEIGHT, EMPTY FIELDS HIDDEN)
   // =========================================================================
-  const objTitle = sanitizePdfText((proposal.objectName || '').trim() || tariff.title);
+  const cleanObjectName = sanitizePdfText(proposal.objectName || '');
+  const cleanClientName = sanitizePdfText(proposal.clientName || '');
+  const cleanWorkStart = sanitizePdfText(proposal.workStartLabel || '');
+  const cleanSelectionFormat = sanitizePdfText(proposal.selectionFormatNote || '');
+  const cleanAvgDuration = sanitizePdfText(proposal.averageDurationLabel || '');
+  const cleanFullDuration = sanitizePdfText(fin.effectiveDurationLabel || '');
+  const objTitle = cleanObjectName || sanitizePdfText(tariff.title);
+
   const subtitleParts = [
-    proposal.objectType,
-    proposal.city.trim() ? `г.\u00A0${proposal.city.trim()}` : '',
-    `Площадь:\u00A0${fin.safeAreaSqm}\u00A0м²`,
-  ].filter(Boolean);
-  const clientParts = [
-    proposal.clientName.trim() ? `Клиент: ${proposal.clientName.trim()}` : '',
-    proposal.clientContact.trim() || '',
+    sanitizePdfText(proposal.objectType || ''),
+    proposal.city.trim() ? `г.\u00A0${sanitizePdfText(proposal.city)}` : '',
+    fin.safeAreaSqm > 0 ? `Площадь:\u00A0${fin.safeAreaSqm}\u00A0м²` : '',
   ].filter(Boolean);
 
-  const hasClientRow = clientParts.length > 0;
-  const passportH = hasClientRow ? 28.5 : 22.5;
+  const clientParts = [
+    cleanClientName ? `Клиент: ${cleanClientName}` : '',
+    sanitizePdfText(proposal.clientContact || ''),
+  ].filter(Boolean);
+
+  const leftColW = contentW - 64;
+  const rightColW = 55;
+
+  doc.setFont('ArchSans', 'bold');
+  doc.setFontSize(13);
+  const titleLines = (doc.splitTextToSize(objTitle, leftColW) as string[]).slice(0, 2);
+
+  doc.setFont('ArchSans', 'normal');
+  doc.setFontSize(9.4);
+  const subtitleLines = subtitleParts.length
+    ? (doc.splitTextToSize(subtitleParts.join('  ·  '), leftColW) as string[]).slice(0, 2)
+    : [];
+  const clientLines = clientParts.length
+    ? (doc.splitTextToSize(clientParts.join('  ·  '), leftColW) as string[]).slice(0, 2)
+    : [];
+
+  doc.setFontSize(8.8);
+  const workStartLines = cleanWorkStart
+    ? (doc.splitTextToSize(`Старт работы: ${cleanWorkStart}`, leftColW) as string[]).slice(0, 2)
+    : [];
+  const selectionLines = cleanSelectionFormat
+    ? (doc.splitTextToSize(`Подбор: ${cleanSelectionFormat}`, leftColW) as string[]).slice(0, 2)
+    : [];
+
+  let leftBlockH = 4.5 + titleLines.length * 5.2;
+  if (subtitleLines.length) leftBlockH += 1.4 + subtitleLines.length * 4.4;
+  if (clientLines.length) leftBlockH += 1.4 + clientLines.length * 4.4;
+  if (workStartLines.length) leftBlockH += 1.6 + workStartLines.length * 4.2;
+  if (selectionLines.length) leftBlockH += 1.2 + selectionLines.length * 4.2;
+  leftBlockH += 3.5;
+
+  doc.setFont('ArchSans', 'bold');
+  doc.setFontSize(10.5);
+  const primaryDurText = cleanAvgDuration || cleanFullDuration;
+  const primaryDurLines = (doc.splitTextToSize(primaryDurText, rightColW) as string[]).slice(0, 2);
+
+  doc.setFont('ArchSans', 'normal');
+  doc.setFontSize(8.5);
+  const secondaryDurLines =
+    cleanAvgDuration && cleanFullDuration && cleanFullDuration !== cleanAvgDuration
+      ? (doc.splitTextToSize(`Полный срок: ${cleanFullDuration}`, rightColW) as string[]).slice(0, 2)
+      : [];
+
+  let rightBlockH = 4.5 + 4.2 + primaryDurLines.length * 4.8;
+  if (secondaryDurLines.length) rightBlockH += 1.2 + secondaryDurLines.length * 4;
+  rightBlockH += 5.4 + 3.5;
+
+  const passportH = Math.max(22.5, leftBlockH, rightBlockH);
+  ensureSpace(passportH + 6);
 
   doc.setFillColor(244, 250, 252);
   doc.setDrawColor(200, 228, 236);
   doc.setLineWidth(0.32);
   doc.roundedRect(marginX, y, contentW, passportH, 2.5, 2.5, 'FD');
 
+  // Render Left Column
+  let ly = y + 7.5;
   doc.setFont('ArchSans', 'bold');
-  doc.setFontSize(13.5);
+  doc.setFontSize(13);
   doc.setTextColor(15, 41, 54);
-  const titleFitted = (doc.splitTextToSize(objTitle, contentW - 60) as string[])[0] || objTitle;
-  doc.text(titleFitted, marginX + 4.5, y + 8);
+  doc.text(titleLines, marginX + 4.5, ly);
+  ly += titleLines.length * 5.2;
 
   doc.setFont('ArchSans', 'normal');
-  doc.setFontSize(9.8);
+  doc.setFontSize(9.4);
   doc.setTextColor(76, 109, 124);
-  const subtitleText = sanitizePdfText(subtitleParts.join('  ·  '));
-  const subtitleFitted =
-    (doc.splitTextToSize(subtitleText, contentW - 60) as string[])[0] || subtitleText;
-  doc.text(subtitleFitted, marginX + 4.5, y + 15.2);
-
-  if (hasClientRow) {
-    const clientLine = sanitizePdfText(clientParts.join('  ·  '));
-    const clientFitted =
-      (doc.splitTextToSize(clientLine, contentW - 60) as string[])[0] || clientLine;
-    doc.text(clientFitted, marginX + 4.5, y + 22.4);
+  if (subtitleLines.length) {
+    ly += 1.4;
+    doc.text(subtitleLines, marginX + 4.5, ly);
+    ly += subtitleLines.length * 4.4;
+  }
+  if (clientLines.length) {
+    ly += 1.4;
+    doc.text(clientLines, marginX + 4.5, ly);
+    ly += clientLines.length * 4.4;
   }
 
-  // Right column inside passport card
-  doc.setFont('ArchSans', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(76, 109, 124);
-  doc.text('Срок выполнения', marginX + contentW - 4.5, y + 7.2, { align: 'right' });
+  doc.setFontSize(8.8);
+  if (workStartLines.length) {
+    ly += 1.6;
+    doc.setTextColor(26, 48, 60);
+    doc.text(workStartLines, marginX + 4.5, ly);
+    ly += workStartLines.length * 4.2;
+  }
+  if (selectionLines.length) {
+    ly += 1.2;
+    doc.setTextColor(15, 118, 110);
+    doc.text(selectionLines, marginX + 4.5, ly);
+  }
 
-  doc.setFont('ArchSans', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(13, 148, 136);
-  doc.text(sanitizePdfText(fin.effectiveDurationLabel), marginX + contentW - 4.5, y + 13.8, {
+  // Render Right Column
+  let ry = y + 6.8;
+  doc.setFont('ArchSans', 'normal');
+  doc.setFontSize(8.4);
+  doc.setTextColor(76, 109, 124);
+  doc.text(cleanAvgDuration ? 'Средний срок' : 'Срок выполнения', marginX + contentW - 4.5, ry, {
     align: 'right',
   });
+  ry += 5;
+
+  doc.setFont('ArchSans', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(13, 148, 136);
+  doc.text(primaryDurLines, marginX + contentW - 4.5, ry, { align: 'right' });
+  ry += primaryDurLines.length * 4.6;
+
+  if (secondaryDurLines.length) {
+    ry += 1;
+    doc.setFont('ArchSans', 'normal');
+    doc.setFontSize(8.4);
+    doc.setTextColor(76, 109, 124);
+    doc.text(secondaryDurLines, marginX + contentW - 4.5, ry, { align: 'right' });
+    ry += secondaryDurLines.length * 4;
+  }
 
   doc.setFont('ArchSans', 'normal');
-  doc.setFontSize(8.8);
+  doc.setFontSize(8.6);
   doc.setTextColor(76, 109, 124);
-  doc.text(`Оплата: ${fin.stageShareSummary}`, marginX + contentW - 4.5, y + (hasClientRow ? 22.2 : 19.2), {
+  doc.text(`Оплата: ${fin.stageShareSummary}`, marginX + contentW - 4.5, y + passportH - 4.2, {
     align: 'right',
   });
 
@@ -254,6 +337,11 @@ export async function exportProposalPdf(
     doc.line(marginX, y - 2.2, marginX + contentW, y - 2.2);
   }
 
+  const areaFormulaSuffix =
+    fin.safeAreaSqm > 0
+      ? ` (${fin.safeAreaSqm}\u00A0м² × ${formatCurrency(fin.effectiveRatePerSqm)}/м²)`
+      : '';
+
   if (fin.discountAmount > 0) {
     // COLORED DISCOUNT CALLOUT CARD (SHOWN STRICTLY WHEN DISCOUNT > 0)
     const cardH = 26;
@@ -275,12 +363,12 @@ export async function exportProposalPdf(
     doc.text('ПЕРСОНАЛЬНОЕ ПРЕДЛОЖЕНИЕ СО СКИДКОЙ', marginX + 6, y + 6.5);
 
     const col1X = marginX + 6;
-    const col2X = marginX + 68;
+    const col2X = marginX + 64;
     const col3X = marginX + contentW - 5;
 
     // Column 1: Before discount (with strikethrough)
     doc.setFont('ArchSans', 'normal');
-    doc.setFontSize(8.8);
+    doc.setFontSize(8.6);
     doc.setTextColor(84, 117, 133);
     doc.text('Сумма до скидки', col1X, y + 13.5);
 
@@ -296,7 +384,7 @@ export async function exportProposalPdf(
 
     // Column 2: Discount value
     doc.setFont('ArchSans', 'normal');
-    doc.setFontSize(8.8);
+    doc.setFontSize(8.6);
     doc.setTextColor(15, 118, 110);
     doc.text(`Скидка (${fin.discountEffectivePercent.toFixed(1)}%)`, col2X, y + 13.5);
 
@@ -305,12 +393,12 @@ export async function exportProposalPdf(
     doc.setTextColor(5, 150, 105);
     doc.text(`−${formatCurrency(fin.discountAmount)}`, col2X, y + 20.5);
 
-    // Column 3: Final total with discount
+    // Column 3: Final total with discounted rate formula (метраж × цена со скидкой)
     doc.setFont('ArchSans', 'normal');
-    doc.setFontSize(8.8);
+    doc.setFontSize(8.5);
     doc.setTextColor(15, 41, 54);
     doc.text(
-      `Итого (${formatCurrency(fin.effectiveRatePerSqm)}/м²)`,
+      sanitizePdfText(`Итого${areaFormulaSuffix}`),
       col3X,
       y + 13.5,
       { align: 'right' }
@@ -334,10 +422,10 @@ export async function exportProposalPdf(
     doc.roundedRect(marginX, y, contentW, barH, 2, 2, 'FD');
 
     doc.setFont('ArchSans', 'bold');
-    doc.setFontSize(10.8);
+    doc.setFontSize(10.4);
     doc.setTextColor(15, 41, 54);
     doc.text(
-      `Итого по проекту (${formatCurrency(fin.effectiveRatePerSqm)}/м²)`,
+      sanitizePdfText(`Итого по проекту${areaFormulaSuffix}`),
       marginX + 4,
       y + 7.2
     );
@@ -390,13 +478,22 @@ export async function exportProposalPdf(
 
   for (const st of fin.stages) {
     const cleanTitle = sanitizePdfText(st.title);
+    const detailText = st.detail ? sanitizePdfText(st.detail) : '';
+    const noteText = st.note ? sanitizePdfText(st.note) : '';
+
     doc.setFont('ArchSans', 'bold');
     doc.setFontSize(10);
     const titleLines = doc.splitTextToSize(cleanTitle, 108) as string[];
-    const noteText = st.note ? sanitizePdfText(st.note) : '';
+
+    doc.setFont('ArchSans', 'normal');
+    doc.setFontSize(8.6);
+    const detailLines = detailText ? (doc.splitTextToSize(detailText, 114) as string[]) : [];
     const noteLines = noteText ? (doc.splitTextToSize(noteText, 114) as string[]) : [];
-    const textH = titleLines.length * 4.8 + (noteLines.length > 0 ? noteLines.length * 4.2 + 1.5 : 0);
-    const rowH = Math.max(10, textH + 3.5);
+
+    let textH = titleLines.length * 4.7;
+    if (detailLines.length > 0) textH += detailLines.length * 4.0 + 1.3;
+    if (noteLines.length > 0) textH += noteLines.length * 4.0 + 1.3;
+    const rowH = Math.max(10, textH + 3.8);
     ensureSpace(rowH + 1);
 
     // Share % pill
@@ -410,24 +507,38 @@ export async function exportProposalPdf(
     doc.text(`${st.sharePercent}%`, marginX + 6.75, y + 0.3, { align: 'center' });
 
     // Stage title
+    let curY = y + 0.3;
     doc.setFont('ArchSans', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(15, 41, 54);
-    doc.text(titleLines, marginX + 16, y + 0.3);
+    doc.text(titleLines, marginX + 16, curY);
+    curY += titleLines.length * 4.7;
+
+    // Optional stage work details
+    if (detailLines.length > 0) {
+      curY += 1.0;
+      doc.setFont('ArchSans', 'normal');
+      doc.setFontSize(8.6);
+      doc.setTextColor(76, 109, 124);
+      doc.text(detailLines, marginX + 16, curY);
+      curY += detailLines.length * 4.0;
+    }
 
     // Optional measurement note
     if (noteLines.length > 0) {
+      curY += 1.0;
       doc.setFont('ArchSans', 'normal');
-      doc.setFontSize(8.8);
+      doc.setFontSize(8.6);
       doc.setTextColor(13, 148, 136);
-      doc.text(noteLines, marginX + 16, y + titleLines.length * 4.8 + 1.2);
+      doc.text(noteLines, marginX + 16, curY);
     }
 
-    // Duration with unit (atomic NBSP)
+    // Duration with unit (atomic NBSP; ~ prefix on 3-stage preset)
+    const stageDurDisplay = !isTwoStage ? `~${st.durationFormatted}` : st.durationFormatted;
     doc.setFont('ArchMono', 'normal');
     doc.setFontSize(9.2);
     doc.setTextColor(76, 109, 124);
-    doc.text(st.durationFormatted, marginX + 146, y + 0.3, { align: 'right' });
+    doc.text(stageDurDisplay, marginX + 146, y + 0.3, { align: 'right' });
 
     // Payable amount (atomic NBSP)
     doc.setFont('ArchMono', 'bold');
@@ -455,7 +566,7 @@ export async function exportProposalPdf(
 
   if (isTwoStage) {
     const whatsMore = (
-      proposal.whatsMoreItems && proposal.whatsMoreItems.length > 0
+      Array.isArray(proposal.whatsMoreItems)
         ? proposal.whatsMoreItems
         : DEFAULT_WHATS_MORE_ITEMS
     ).filter((s) => s.trim());
@@ -464,12 +575,14 @@ export async function exportProposalPdf(
       drawBulletList(whatsMore);
     }
 
-    const bonus = sanitizePdfText((proposal.bonusText ?? DEFAULT_BONUS_TEXT).trim());
+    const bonus = sanitizePdfText(
+      typeof proposal.bonusText === 'string' ? proposal.bonusText : DEFAULT_BONUS_TEXT
+    );
     if (bonus) {
       doc.setFont('ArchSans', 'normal');
-      doc.setFontSize(10);
+      doc.setFontSize(9.8);
       const bonusLines = doc.splitTextToSize(bonus, contentW - 10) as string[];
-      const boxH = Math.max(17, bonusLines.length * 5 + 11);
+      const boxH = Math.max(17, bonusLines.length * 4.8 + 11);
       ensureSpace(boxH + 3);
       doc.setFillColor(240, 253, 250);
       doc.setDrawColor(13, 148, 136);
@@ -482,14 +595,14 @@ export async function exportProposalPdf(
       doc.text('БОНУС', marginX + 5, y + 6.5);
 
       doc.setFont('ArchSans', 'normal');
-      doc.setFontSize(10);
+      doc.setFontSize(9.8);
       doc.setTextColor(15, 41, 54);
       doc.text(bonusLines, marginX + 5, y + 12.2);
       y += boxH + 6;
     }
   } else {
     const outside = (
-      proposal.outsideProjectItems && proposal.outsideProjectItems.length > 0
+      Array.isArray(proposal.outsideProjectItems)
         ? proposal.outsideProjectItems
         : DEFAULT_OUTSIDE_PROJECT_ITEMS
     ).filter((s) => s.trim());
@@ -500,19 +613,19 @@ export async function exportProposalPdf(
   }
 
   // =========================================================================
-  // 6. WHAT THE CLIENT RECEIVES ON HAND
+  // 6. DESIGN ALBUM COMPOSITION & HANDOVER
   // =========================================================================
   const handover = (
-    proposal.handoverItems && proposal.handoverItems.length > 0
+    Array.isArray(proposal.handoverItems)
       ? proposal.handoverItems
       : DEFAULT_HANDOVER_ITEMS
   ).filter((s) => s.trim());
   if (handover.length > 0) {
-    drawSectionHeader('Что вы получаете на руки', 14);
+    drawSectionHeader('Состав альбома дизайн-проекта (что вы получаете на руки)', 14);
     drawBulletList(handover);
   }
 
-  const trimmedNotes = sanitizePdfText((proposal.extraNotes || '').trim());
+  const trimmedNotes = sanitizePdfText(proposal.extraNotes || '');
   if (trimmedNotes) {
     doc.setFont('ArchSans', 'normal');
     doc.setFontSize(9.5);
@@ -532,8 +645,8 @@ export async function exportProposalPdf(
     doc.setFont('ArchSans', 'bold');
     doc.setFontSize(9.8);
     doc.setTextColor(15, 41, 54);
-    doc.text(displayStudioName, marginX, y);
-    doc.text(proposal.clientName.trim() || 'Клиент', marginX + colW + 14, y);
+    doc.text(sanitizePdfText(displayStudioName), marginX, y);
+    doc.text(cleanClientName || 'Клиент', marginX + colW + 14, y);
 
     doc.setDrawColor(148, 180, 194);
     doc.setLineWidth(0.35);
@@ -551,12 +664,15 @@ export async function exportProposalPdf(
   // 7. FOOTER ON EVERY PAGE (DRAWN DIRECTLY ON EXISTING PAGES — NEVER ADDS BLANK PAGE)
   // =========================================================================
   const totalPages = doc.getNumberOfPages();
-  const brandSignature = [displayStudioName, brand.studioTagline].filter(Boolean).join(' · ');
+  const brandSignature = [displayStudioName, brand.studioTagline]
+    .map((s) => sanitizePdfText(s || ''))
+    .filter(Boolean)
+    .join(' · ');
   const contactLine = [
     brandSignature,
-    brandContacts,
-    proposal.studioPhone.trim(),
-    proposal.studioEmail.trim(),
+    sanitizePdfText(brandContacts || ''),
+    sanitizePdfText(proposal.studioPhone || ''),
+    sanitizePdfText(proposal.studioEmail || ''),
   ]
     .filter(Boolean)
     .join('  ·  ');
@@ -581,7 +697,7 @@ export async function exportProposalPdf(
   }
 
   const safeBrand = sanitizePdfFileName(displayStudioName, 'StudioPulse');
-  const safeObj = sanitizePdfFileName(proposal.objectName || proposal.number, 'KP');
+  const safeObj = sanitizePdfFileName(cleanObjectName || proposal.number, 'KP');
   const fileName = `${safeBrand}_${sanitizePdfFileName(proposal.number, 'KP')}_${safeObj}.pdf`;
   downloadPdfDocument(doc, fileName);
 }

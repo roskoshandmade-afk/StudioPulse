@@ -68,6 +68,15 @@
   ::-webkit-scrollbar-thumb:hover {
     background: #0D9488;
   }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* Modern European Bento Frosted Glass Card */

@@ -222,16 +222,23 @@ export const Header: React.FC<HeaderProps> = ({
   const brandConfigured = isBrandCustomized(brandSettings);
   const headerBrandLabel = getDisplayStudioName(brandSettings);
 
+  const desktopTabClass = (isActive: boolean) =>
+    `inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-all whitespace-nowrap shrink-0 ${
+      isActive
+        ? 'btn-pulse font-semibold'
+        : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
+    }`;
+
   return (
-    <header className="no-print safe-top sticky top-0 z-30 w-full overflow-x-clip border-b border-[#0EA5E9]/14 bg-white/85 backdrop-blur-md shadow-[0_8px_28px_-12px_rgba(15,76,92,0.08)]">
-      {/* Primary Top Bar */}
-      <div className="mx-auto flex h-[66px] w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6 xl:gap-4 xl:px-8">
+    <header className="no-print safe-top sticky top-0 z-30 w-full overflow-x-clip border-b border-[#0EA5E9]/14 bg-white/88 backdrop-blur-md shadow-[0_8px_28px_-12px_rgba(15,76,92,0.08)]">
+      {/* Row 1: Brand Logo + Sync Status (Left) and Role Switcher + Account Controls (Right) */}
+      <div className="mx-auto flex min-h-[60px] w-full max-w-[1440px] items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6 xl:gap-4 xl:px-8">
         {/* Zone 1: White-Label Brand Logo + Unconfigured Brand Slot + Live Sync Status */}
         <div className="flex min-w-0 items-center gap-2 sm:gap-2.5 xl:gap-3">
           <button
             type="button"
             onClick={onGoHome}
-            className="flex items-center transition-opacity hover:opacity-85 shrink-0"
+            className="flex shrink-0 items-center transition-opacity hover:opacity-85"
             aria-label={`${headerBrandLabel} — на главную`}
           >
             <StudioLogo brand={brandSettings} compact={false} />
@@ -245,8 +252,8 @@ export const Header: React.FC<HeaderProps> = ({
               title="Загрузить логотип и настроить название вашей дизайн-студии"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-              <span className="hidden sm:inline">Настроить бренд студии</span>
-              <span className="sm:hidden">Бренд</span>
+              <span className="hidden lg:inline">Настроить бренд студии</span>
+              <span className="lg:hidden">Бренд</span>
             </button>
           )}
 
@@ -260,7 +267,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           {!isClientMode && perms.readOnlyMode && (
             <span
-              className="hidden items-center gap-1 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-[#B45309] whitespace-nowrap shrink-0 xl:inline-flex"
+              className="hidden items-center gap-1 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-[#B45309] whitespace-nowrap shrink-0 lg:inline-flex"
               title="Режим «Только просмотр» — все правки временно скрыты и заблокированы"
             >
               <Eye className="h-3 w-3 shrink-0" />
@@ -269,108 +276,10 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* Zone 2: Single Desktop Navigation (strictly filtered by activeRole.permissions) */}
-        {!isClientMode ? (
-          <nav
-            aria-label="Основная навигация"
-            className="hidden min-w-0 items-center gap-0.5 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC]/90 p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)] lg:flex xl:gap-1"
-          >
-            {canSeePulseTab && (
-              <button
-                type="button"
-                onClick={() => onTabChange('projects')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 xl:px-3 xl:text-xs ${
-                  activeTab === 'projects'
-                    ? 'btn-pulse font-semibold'
-                    : 'text-[#4C6D7C] hover:bg-white/85 hover:text-[#0F2936]'
-                }`}
-              >
-                Пульс студии
-              </button>
-            )}
-            {canSeeProposalsTab && (
-              <button
-                type="button"
-                onClick={() => onTabChange('proposals')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 xl:px-3 xl:text-xs ${
-                  activeTab === 'proposals'
-                    ? 'btn-pulse font-semibold'
-                    : 'text-[#4C6D7C] hover:bg-white/85 hover:text-[#0F2936]'
-                }`}
-              >
-                Конструктор КП
-              </button>
-            )}
-            {canSeeLibraryTab && (
-              <button
-                type="button"
-                onClick={() => onTabChange('library')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 xl:px-3 xl:text-xs ${
-                  activeTab === 'library'
-                    ? 'btn-pulse font-semibold'
-                    : 'text-[#4C6D7C] hover:bg-white/85 hover:text-[#0F2936]'
-                }`}
-              >
-                Шаблоны и записи
-              </button>
-            )}
-            {canSeeWorklogTab && (
-              <button
-                type="button"
-                onClick={() => onTabChange('worklog')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 xl:px-3 xl:text-xs ${
-                  activeTab === 'worklog'
-                    ? 'btn-pulse font-semibold'
-                    : 'text-[#4C6D7C] hover:bg-white/85 hover:text-[#0F2936]'
-                }`}
-              >
-                Журнал и расходы
-              </button>
-            )}
-            {canSeeTeamTab && (
-              <button
-                type="button"
-                onClick={() => onTabChange('team')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 xl:px-3 xl:text-xs ${
-                  activeTab === 'team'
-                    ? 'btn-pulse font-semibold'
-                    : 'text-[#4C6D7C] hover:bg-white/85 hover:text-[#0F2936]'
-                }`}
-              >
-                Сотрудники и объёмы
-              </button>
-            )}
-            {canSeeSettings && (
-              <>
-                <button
-                  type="button"
-                  onClick={onOpenBrandSettings}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium text-[#4C6D7C] transition-colors hover:bg-white/85 hover:text-[#0F2936] whitespace-nowrap shrink-0 xl:px-3 xl:text-xs"
-                  title="Бренд, логотип и контакты студии"
-                >
-                  <Palette className="h-3.5 w-3.5 text-[#0D9488]" strokeWidth={1.7} />
-                  <span>Бренд</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenBackup}
-                  className="rounded-full px-2.5 py-1.5 text-[11px] font-medium text-[#4C6D7C] transition-colors hover:bg-white/85 hover:text-[#0F2936] whitespace-nowrap shrink-0 xl:px-3 xl:text-xs"
-                >
-                  Бэкап
-                </button>
-              </>
-            )}
-          </nav>
-        ) : (
-          <div className="hidden rounded-full border border-[#0EA5E9]/18 bg-[#F2FAFC]/90 px-4 py-1.5 text-xs font-medium text-[#4C6D7C] whitespace-nowrap lg:block">
-            Режим предпросмотра для клиента
-          </div>
-        )}
-
-        {/* Zone 3: Dynamic Role Switcher + SaaS Account Profile & Sign Out */}
-        <div className="hidden items-center gap-2 md:flex shrink-0">
+        {/* Zone 2: Dynamic Role Switcher + SaaS Account Profile & Sign Out */}
+        <div className="hidden min-w-0 items-center gap-2 md:flex shrink-0">
           {useCompactRoleDropdown ? (
-            <div className="relative flex items-center">
+            <div className="relative flex shrink-0 items-center">
               <Shield
                 className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#0D9488]"
                 strokeWidth={1.8}
@@ -379,7 +288,7 @@ export const Header: React.FC<HeaderProps> = ({
                 aria-label="Переключатель активной роли"
                 value={activeRole.id}
                 onChange={(e) => onRoleChange(e.target.value)}
-                className="h-9 max-w-[180px] appearance-none rounded-full border border-[#0D9488]/30 bg-gradient-to-r from-[#F0FDFA] to-[#F2FAFC] pr-8 pl-8 text-xs font-semibold text-[#0F2936] shadow-2xs transition-colors hover:border-[#0D9488] focus:border-[#0284C7] focus:outline-none cursor-pointer"
+                className="h-9 max-w-[175px] appearance-none rounded-full border border-[#0D9488]/30 bg-gradient-to-r from-[#F0FDFA] to-[#F2FAFC] pr-8 pl-8 text-xs font-semibold text-[#0F2936] shadow-2xs transition-colors hover:border-[#0D9488] focus:border-[#0284C7] focus:outline-none cursor-pointer lg:max-w-[200px]"
               >
                 {roles.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -395,7 +304,7 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           ) : (
             <div
-              className="flex items-center rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC]/90 p-0.5"
+              className="flex shrink-0 items-center gap-0.5 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC]/90 p-0.5"
               role="group"
               aria-label="Переключатель режима роли"
             >
@@ -417,10 +326,10 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {tenant && !tenant.isMasterAdmin && (
-            <div className="flex items-center gap-1.5 rounded-full border border-[#0EA5E9]/16 bg-white/90 py-1 pr-1.5 pl-2.5">
-              <div className="hidden flex-col leading-tight 2xl:flex">
+            <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[#0EA5E9]/16 bg-white/90 py-1 pr-1.5 pl-2.5">
+              <div className="hidden flex-col leading-tight xl:flex">
                 <span
-                  className="max-w-[140px] truncate text-[11px] font-semibold text-[#0F2936]"
+                  className="max-w-[165px] truncate text-[11px] font-semibold text-[#0F2936]"
                   title={`${tenant.userEmail} · ${activeRole.name}`}
                 >
                   {tenant.userEmail}
@@ -430,7 +339,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               </div>
               <span
-                className={`hidden rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap xl:inline-flex ${subscriptionBadge.className}`}
+                className={`hidden rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 lg:inline-flex ${subscriptionBadge.className}`}
                 title={`Статус подписки студии: ${subscriptionBadge.label}`}
               >
                 {subscriptionBadge.label}
@@ -439,7 +348,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onSignOut}
-                  className="inline-flex h-7 items-center gap-1 rounded-full border border-[#CBD5E1]/80 bg-[#F8FAFC] px-2.5 text-[11px] font-semibold text-[#334155] transition-colors hover:border-rose-300 hover:bg-[#FFF1F2] hover:text-[#E11D48]"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[#CBD5E1]/80 bg-[#F8FAFC] px-2.5 text-[11px] font-semibold text-[#334155] transition-colors hover:border-rose-300 hover:bg-[#FFF1F2] hover:text-[#E11D48] whitespace-nowrap"
                   title={`Выйти из аккаунта (${tenant.userEmail})`}
                 >
                   <LogOut className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
@@ -451,7 +360,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Mobile Menu Trigger (< md) */}
-        <div className="flex items-center md:hidden shrink-0">
+        <div className="flex shrink-0 items-center md:hidden">
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
@@ -468,23 +377,19 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Tablet Secondary Nav Strip (strictly hidden on lg+ and < md) */}
-      <div className="hidden border-t border-[#0EA5E9]/10 bg-white/60 px-6 py-2 md:flex lg:hidden">
-        <div className="mx-auto flex w-full max-w-[1440px] items-center justify-center">
+      {/* Row 2: Single Unified Navigation Bar for Tablet & Desktop (strictly hidden on < md, zero duplication) */}
+      <div className="hidden border-t border-[#0EA5E9]/10 bg-[#F8FCFE]/85 md:block">
+        <div className="mx-auto flex w-full max-w-[1440px] min-w-0 px-4 py-1.5 sm:px-6 xl:px-8">
           {!isClientMode ? (
             <nav
-              aria-label="Навигация по разделам"
-              className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC]/90 p-1"
+              aria-label="Основная навигация"
+              className="no-scrollbar mx-auto flex w-fit max-w-full min-w-0 items-center gap-1.5 overflow-x-auto rounded-full border border-[#0EA5E9]/16 bg-[#F2FAFC]/95 p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)]"
             >
               {canSeePulseTab && (
                 <button
                   type="button"
                   onClick={() => onTabChange('projects')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs transition-all whitespace-nowrap ${
-                    activeTab === 'projects'
-                      ? 'btn-pulse font-semibold'
-                      : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
-                  }`}
+                  className={desktopTabClass(activeTab === 'projects')}
                 >
                   Пульс студии
                 </button>
@@ -493,11 +398,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => onTabChange('proposals')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs transition-all whitespace-nowrap ${
-                    activeTab === 'proposals'
-                      ? 'btn-pulse font-semibold'
-                      : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
-                  }`}
+                  className={desktopTabClass(activeTab === 'proposals')}
                 >
                   Конструктор КП
                 </button>
@@ -506,11 +407,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => onTabChange('library')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs transition-all whitespace-nowrap ${
-                    activeTab === 'library'
-                      ? 'btn-pulse font-semibold'
-                      : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
-                  }`}
+                  className={desktopTabClass(activeTab === 'library')}
                 >
                   Шаблоны и записи
                 </button>
@@ -519,11 +416,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => onTabChange('worklog')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs transition-all whitespace-nowrap ${
-                    activeTab === 'worklog'
-                      ? 'btn-pulse font-semibold'
-                      : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
-                  }`}
+                  className={desktopTabClass(activeTab === 'worklog')}
                 >
                   Журнал и расходы
                 </button>
@@ -532,36 +425,40 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => onTabChange('team')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs transition-all whitespace-nowrap ${
-                    activeTab === 'team'
-                      ? 'btn-pulse font-semibold'
-                      : 'font-medium text-[#4C6D7C] hover:bg-white hover:text-[#0F2936]'
-                  }`}
+                  className={desktopTabClass(activeTab === 'team')}
                 >
                   Сотрудники и объёмы
                 </button>
               )}
               {canSeeSettings && (
                 <>
+                  <span
+                    className="mx-0.5 h-4 w-px shrink-0 bg-[#0EA5E9]/18"
+                    aria-hidden="true"
+                  />
                   <button
                     type="button"
                     onClick={onOpenBrandSettings}
-                    className="rounded-full px-3.5 py-1.5 text-xs font-medium text-[#4C6D7C] transition-colors hover:bg-white hover:text-[#0F2936] whitespace-nowrap"
+                    className={desktopTabClass(false)}
+                    title="Бренд, логотип и контакты студии"
                   >
-                    Бренд
+                    <Palette className="h-3.5 w-3.5 shrink-0 text-[#0D9488]" strokeWidth={1.7} />
+                    <span>Бренд</span>
                   </button>
                   <button
                     type="button"
                     onClick={onOpenBackup}
-                    className="rounded-full px-3.5 py-1.5 text-xs font-medium text-[#4C6D7C] transition-colors hover:bg-white hover:text-[#0F2936] whitespace-nowrap"
+                    className={desktopTabClass(false)}
+                    title="Резервная копия и восстановление данных"
                   >
-                    Резервная копия
+                    <Database className="h-3.5 w-3.5 shrink-0 text-[#0D9488]" strokeWidth={1.7} />
+                    <span>Резервная копия</span>
                   </button>
                 </>
               )}
             </nav>
           ) : (
-            <div className="rounded-full border border-[#0EA5E9]/18 bg-[#F2FAFC]/90 px-4 py-1 text-xs font-medium text-[#4C6D7C] whitespace-nowrap">
+            <div className="mx-auto rounded-full border border-[#0EA5E9]/18 bg-[#F2FAFC]/90 px-4 py-1 text-xs font-medium text-[#4C6D7C] whitespace-nowrap">
               Режим предпросмотра для клиента
             </div>
           )}
